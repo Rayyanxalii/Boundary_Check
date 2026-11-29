@@ -195,6 +195,7 @@ def detect(video: Path, scoreboard: Broadcaster | Sequence[BoxLayout], settings:
     latest_score: Score | None = None
     latest_overs: Overs | None = None
     initial_over: Overs | None = None
+    initial_score: Score | None = None
 
     samples = sample_frames(video, settings.sample_every_seconds, start_sec, end_sec)
     if show_progress:
@@ -219,10 +220,15 @@ def detect(video: Path, scoreboard: Broadcaster | Sequence[BoxLayout], settings:
                 ticks.extend(ticks_from_change(change, settings.sample_every_seconds))
             if initial_over is None:
                 initial_over = overs_stab.stable_value
+        if initial_score is None:
+            initial_score = score_stab.stable_value
 
     balls = align(events, ticks if overs_stab else None, settings.ball_match_tolerance_seconds,
                   initial_over, first_innings,
-                  start_ts=readings[0].ts if readings else (start_sec or 0.0))
+                  start_ts=readings[0].ts if readings else (start_sec or 0.0),
+                  initial_over_ts=overs_stab.first_seen_ts if overs_stab else None,
+                  initial_score=str(initial_score) if initial_score else None,
+                  score_resets=[(c.ts, str(c.after)) for c in score_stab.corrections])
     return RunResult(
         video=info,
         readings=readings,

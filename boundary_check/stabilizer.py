@@ -31,11 +31,19 @@ class Verdict(Enum):
     # Accepted, and the one ball in between was certainly bowled but never
     # read (the end of an over): the change is flagged "inferred_ball".
     ACCEPT_INFERRED = "accept_inferred"
+    # Accepted after a long unreadable gap, and the few balls in between are
+    # added as inferred (flags "gap" and "inferred_ball").
+    ACCEPT_GAP_INFERRED = "accept_gap_inferred"
     NEW_INNINGS = "new_innings"  # reset the baseline, emit no event
     REJECT = "reject"            # treat as an OCR error, keep the old value
 
 # Flag set on a Change for each verdict that accepts with a remark
-_VERDICT_FLAGS = {Verdict.ACCEPT_GAP: ("gap",), Verdict.ACCEPT_INFERRED: ("inferred_ball",)}
+_VERDICT_FLAGS = {Verdict.ACCEPT_GAP: ("gap",), Verdict.ACCEPT_INFERRED: ("inferred_ball",),
+                  Verdict.ACCEPT_GAP_INFERRED: ("gap", "inferred_ball")}
+
+# At most this many balls are added between two overs readings (one over).
+# A bigger jump (e.g. an ad break) is only flagged "gap": too much is unknown.
+MAX_INFERRED_BALLS = 5
 
 
 # validate(before, after, long_gap, context) -> Verdict
@@ -70,7 +78,8 @@ class Correction(Generic[T]):
 class Stabilizer(Generic[T]):
     def __init__(self, validate: Validator, min_consistent_readings: int = 2,
                  long_gap_seconds: float = 60.0, first_innings: int = 1,
-                 correction_seconds: float = 10.0) -> None:
+                 correction_seconds: float = 10.0,
+                 correction_is_progress: Callable[[T, T], bool] | None = None) -> None:
         if min_consistent_readings < 1:
             raise ValueError("min_consistent_readings must be >= 1")
         self._validate = validate
@@ -79,8 +88,14 @@ class Stabilizer(Generic[T]):
         # Self-correction: if one rejected value keeps being read for this long
         # while the stable value never appears, the stable value was wrong.
         self._correction_seconds = correction_seconds
+        # Some corrections are not a misread being fixed but real progress
+        # that was missed (overs 1.3 -> 1.5: ball 1.4 was never read). Those
+        # are reported as a Change flagged "inferred_ball" instead of silently.
+        self._correction_is_progress = correction_is_progress
 
         self.stable_value: T | None = None
+        # When the very first value was first seen (the start of the video)
+        self.first_seen_ts: float | None = None
         # The innings the video starts in (2 for a video of the chase only).
         self.innings = first_innings
         # Last time the stable value was seen on screen (or accepted). A long
@@ -123,6 +138,7 @@ class Stabilizer(Generic[T]):
 
         # 4. Confirmed. The very first value only sets the baseline.
         if self.stable_value is None:
+            self.first_seen_ts = self._first_ts
             self._accept(ts)
             return None
 
@@ -131,6 +147,16 @@ class Stabilizer(Generic[T]):
 
         if verdict is Verdict.REJECT:
             if self._should_correct(ts):
+                if (self._correction_is_progress is not None
+                        and self._correction_is_progress(self.stable_value, self._candidate)):
+                    # Missed progress, not a misread: report it like an
+                    # accepted change, first seen when the value appeared.
+                    change = Change(
+                        ts=self._rejected_since, before=self.stable_value, after=self._candidate,
+                        innings=self.innings, confidence=mean(self._confidences),
+                        flags=("inferred_ball",), before_last_seen=self.last_accept_ts)
+                    self._accept(ts)
+                    return change
                 # No event: how the score really got from the wrong value to
                 # this one is unknown, so it can never become a boundary.
                 self.corrections.append(Correction(ts, self.stable_value, self._candidate))
@@ -224,9 +250,19 @@ def overs_validator() -> Validator:
         # "inferred" (see align.ticks_from_change).
         if step == 2 and before.ball == 5 and after.ball == 1:
             return Verdict.ACCEPT_INFERRED
-        return Verdict.ACCEPT_GAP if long_gap else Verdict.REJECT
+        if not long_gap:
+            return Verdict.REJECT
+        # After a long unreadable gap (e.g. 0.5 -> 1.2 in WI vs IND), the
+        # balls in between were certainly bowled: add them if only a few.
+        return Verdict.ACCEPT_GAP_INFERRED if _is_progress(before, after) else Verdict.ACCEPT_GAP
 
     return validate
+
+
+def _is_progress(before: Overs, after: Overs) -> bool:
+    """A forward jump of 2 to MAX_INFERRED_BALLS + 1 balls: some balls were
+    bowled but not read. Balls cannot be skipped, so they certainly happened."""
+    return 2 <= after.balls - before.balls <= MAX_INFERRED_BALLS + 1
 
 
 def _is_new_innings_score(before: Score, after: Score, overs_reading: Overs | None) -> bool:
@@ -254,5 +290,8 @@ def make_score_stabilizer(settings: Settings, first_innings: int = 1) -> Stabili
 
 
 def make_overs_stabilizer(settings: Settings, first_innings: int = 1) -> Stabilizer[Overs]:
+    # A correction that moves the overs forward by a few balls (1.3 -> 1.5,
+    # 1.4 never read) is missed progress, so it adds the balls in between.
     return Stabilizer(overs_validator(), settings.min_consistent_readings,
-                      settings.long_gap_seconds, first_innings, settings.correction_seconds)
+                      settings.long_gap_seconds, first_innings, settings.correction_seconds,
+                      correction_is_progress=_is_progress)

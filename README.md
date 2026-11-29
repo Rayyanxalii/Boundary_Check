@@ -313,8 +313,8 @@ broadcaster's own "BOUNDARIES" banner.
 
 | Video | Scorebar | Correct | Found | Balls listed | Total time |
 | --- | --- | --- | --- | --- | --- |
-| `pak_vs_eng.mp4` (3rd T20I, PAK batting, 0.2–4.4 overs) | `PAK 14-0 \| P \| 2.4 /20 \| …`, overs beside the score, written out of 20 | 3 FOUR, 2 SIX | **3 FOUR, 2 SIX** | all 27 legal balls (1.0 inferred) | 7 min 55 s (17 min/hour) |
-| `wi_vs_ind.mp4` (2nd T20I, IND batting, 0.1–4.2 overs) | small overs printed **above** a big `40-2`; bowler panel `McCOY 1-0 (0.1)` | 0 FOUR, 4 SIX, 3 wickets | **0 FOUR, 4 SIX, 3 wickets** | 21 of about 25 (4.0 inferred) | 8 min 43 s (20 min/hour) |
+| `pak_vs_eng.mp4` (3rd T20I, PAK batting, 0.2–4.4 overs) | `PAK 14-0 \| P \| 2.4 /20 \| …`, overs beside the score, written out of 20 | 3 FOUR, 2 SIX | **3 FOUR, 2 SIX** | all 27 legal balls (1.0 inferred), the wide at `3.0+` | 7 min 55 s (17 min/hour) |
+| `wi_vs_ind.mp4` (2nd T20I, IND batting, 0.1–4.2 overs) | small overs printed **above** a big `40-2`; bowler panel `McCOY 1-0 (0.1)` | 0 FOUR, 4 SIX, 3 wickets | **0 FOUR, 4 SIX, 3 wickets** | **all 26 legal balls, 0.1–4.2**, every row matching the broadcast scorecard (1.0, 1.1, 1.4 and 4.0 inferred) | 8 min 43 s (20 min/hour) |
 
 (Total time = finding the scoreboard plus reading; the reading part alone
 took 6–8 minutes, and varied between runs on the same laptop.)
@@ -327,18 +327,23 @@ What the first attempt on these videos got wrong, and was fixed:
   point lost), `1.4 /20` or just `20`. These are now all recognised.
 - **WI:** overs printed above the score were not linked; now they are.
 
-Known weaknesses seen here:
-- **Small overs text is not always read.** WI shows a completed over as a
-  lone digit (`1`, `2`, not `1.0`), and EasyOCR does not detect a single small
-  digit. When only that end-of-over ball is missed (`x.5` straight to
-  `(x+1).1`), the ball is now added and flagged `inferred_ball` (WI 4.0, PAK
-  1.0). Other missed overs readings still leave holes: in WI, the overs were
-  unreadable for over a minute around 1.0–1.1 (`gap`), and `1.4` was never
-  read, so `1.3` → `1.5` was treated as a misread. That cost 4 balls their
-  own row, and 5 score changes there were listed as extras (`1.3+`). The
-  boundaries and wickets were still all found and labelled.
+How the ball-by-ball list was made complete (details in CODEBASE.md):
+- **Small overs text is not always read** (WI shows a completed over as a
+  lone digit, which EasyOCR does not detect). When the overs move forward by
+  2 to 6 balls, the balls in between certainly happened and are added,
+  flagged `inferred_ball`.
+- **Runs added step by step** (WI shows `7-1` then `8-1` three seconds later
+  for a 2): score changes 6 s apart or less are one ball.
+- **A wicket on the first ball of the video**, shown together with the first
+  overs value read, is now ball 0.1, not an extra.
+- **A score change while the overs were unreadable** goes to the ball whose
+  overs changed in that window (PAK 4.0's single).
+- **Dot balls** carry the score at the time, including after a correction.
+
+Known weakness seen here:
 - **PAK `2-1`:** the broadcaster briefly showed a wicket (probably reversed on
-  review), then `2-0`. The module reports what was shown: one `wicket` row.
+  review) and also rolled the overs back to `0.5`, then showed `2-0` and
+  `3-0`. That change is listed as an extra `0.5+` flagged `wicket`.
 
 ## Reference
 

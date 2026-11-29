@@ -755,7 +755,50 @@ a six on the inferred ball, end to end on a synthetic video).
 
 ---
 
-**Tests: 206 in total**, all passing, and none of them needs EasyOCR.
+## Ball-by-ball accuracy fixes (checked against the WI scorecard)
+
+The WI vs IND `balls.json` had every boundary and wicket right but wrong
+ball-by-ball values. You confirmed the broadcast scorecard shows every ball
+from 0.1 to 4.2. The causes, found in `readings.csv`, and the fixes:
+
+| Wrong value | Cause | Fix (where) |
+| --- | --- | --- |
+| The first-ball wicket was an extra `0.1+` | The first overs value read (`0.1`) only became the starting point | `align._with_start_tick()`: if the score changed within the matching window of the first overs value's first sighting (`Stabilizer.first_seen_ts`), that value is a ball too |
+| 1.0, 1.1 missing (`gap`) | Overs unreadable for 100 s; 0.5 → 1.2 accepted with no balls in between | `overs_validator()`: after a long gap, a forward jump of 2 to `MAX_INFERRED_BALLS + 1` (6) balls is `ACCEPT_GAP_INFERRED` (flags `gap`, `inferred_ball`) |
+| 1.4, 1.5 missing | `1.4` never read; 1.3 → 1.5 rejected, then silently corrected | `Stabilizer(correction_is_progress=_is_progress)`: an overs correction that moves forward 2–6 balls is reported as a Change flagged `inferred_ball`, first seen when the new value appeared |
+| Five `1.3+` extras of +1 | The scoreboard adds runs step by step as they are run (`7-1`, `8-1` three seconds later) | `align._group_steps()`: score changes `SCORE_STEP_SECONDS` (6 s) or less apart are one ball |
+| `null` scores on dot balls | Dot balls had no score | `align._fill_scores()`: before = after = the score at the time, following silent score corrections (`score_resets`) too |
+
+`ticks_from_change()` now adds every ball between the old and new overs: the
+first one sample after the old value was last seen (so a score change on it
+matches), the rest spread evenly up to the ball that was read.
+
+**Result on WI:** 26 legal balls, 0.1 to 4.2, no extras, every row matching
+the scoreboard (0.1 wicket, 1.4 = +2, 1.5 = +3, …).
+
+**Two more found on PAK in the same check:**
+- **A single on 4.0 was an extra `3.5+`:** 3.5 last seen at 1076 s, the
+  single at 1093 s, and `4 /20` first read at 1167 s. Matching only looked
+  near the first reading. Now `_distance_to_ball()` counts a score change
+  inside the window from the old overs' last sighting to the new overs' first
+  reading as distance 0. A real wide (20-0 → 21-0 at 867 s) stays an extra,
+  because the old overs `3.0` were still seen after it (886 s).
+- **Dot balls after the broadcaster's temporary `2-1` showed `2-1`:** the
+  correction to `3-0` was silent. `_fill_scores()` now applies score corrections.
+
+**Not fixed (an edge case):** while reviewing the temporary wicket, the
+broadcaster also rolled the overs back to `0.5`, so that `2-1` change still
+appears as an extra `0.5+`.
+
+**Tests:** `tests/test_align.py` (several missed balls, runs in steps, the
+start-of-video ball and its counter-case, dot-ball scores, matching inside the
+unread-overs window, a wide that stays an extra, scores after a correction),
+`tests/test_stabilizer.py` (a correction that is missed progress, a big
+misread still corrected silently).
+
+---
+
+**Tests: 217 in total**, all passing, and none of them needs EasyOCR.
 
 ---
 

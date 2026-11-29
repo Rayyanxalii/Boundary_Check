@@ -187,7 +187,8 @@ def test_overs_skip_rejected_after_short_gap_and_flagged_after_long_gap():
     stab = overs_stab()
     feed(stab, [(0, Overs(16, 1)), (1, Overs(16, 1))])
     changes = feed(stab, [(120, Overs(16, 3)), (121, Overs(16, 3))])
-    assert len(changes) == 1 and changes[0].flags == ("gap",)
+    # A few balls skipped after a long gap: the ones in between are inferred
+    assert len(changes) == 1 and changes[0].flags == ("gap", "inferred_ball")
 
 
 def test_unread_end_of_over_is_accepted_and_flagged():
@@ -200,6 +201,32 @@ def test_unread_end_of_over_is_accepted_and_flagged():
     assert changes[0].flags == ("inferred_ball",)
     assert (changes[0].before, changes[0].after) == (Overs(1, 5), Overs(2, 1))
     assert changes[0].before_last_seen == 2
+
+
+def test_missed_progress_is_reported_when_corrected():
+    # WI vs IND: 1.3, then 1.4 never read, then 1.5 read for over 10 s.
+    # Rejected at first (a two-ball jump inside an over), then corrected,
+    # and reported as a change so ball 1.4 can be added.
+    from boundary_check.stabilizer import make_overs_stabilizer
+    from boundary_check.config import Settings
+    stab = make_overs_stabilizer(Settings())
+    feed(stab, [(400, Overs(1, 3)), (401, Overs(1, 3)), (431, Overs(1, 3))])
+    changes = feed(stab, [(t, Overs(1, 5)) for t in range(473, 490)])
+    assert len(changes) == 1
+    assert changes[0].flags == ("inferred_ball",)
+    assert (changes[0].ts, changes[0].before_last_seen) == (473, 431)
+    assert stab.corrections == []
+
+
+def test_a_big_forward_misread_is_still_corrected_silently():
+    # 19.2 misread as 9.2 at the start: the jump to 19.2 is 60 balls, not
+    # missed progress, so no balls are invented.
+    from boundary_check.stabilizer import make_overs_stabilizer
+    from boundary_check.config import Settings
+    stab = make_overs_stabilizer(Settings())
+    feed(stab, [(0, Overs(9, 2)), (1, Overs(9, 2))])
+    assert feed(stab, [(t, Overs(19, 2)) for t in range(2, 20)]) == []
+    assert [(c.before, c.after) for c in stab.corrections] == [(Overs(9, 2), Overs(19, 2))]
 
 
 def test_two_ball_jump_inside_an_over_is_still_rejected():
