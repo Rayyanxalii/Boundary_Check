@@ -1,0 +1,580 @@
+# Codebase guide
+
+A feature-by-feature map of the boundary check module: what each part does, how
+it works, and which files it lives in. A section is added after every finished
+milestone. The full design is in `boundary_check_implementation_spec.md`.
+
+## How the pieces fit
+
+```
+video ─▶ sample 1 fps ─▶ crop score/overs boxes ─▶ preprocess ─▶ OCR ─▶ parse
+      ─▶ stabiliser (score)  ─▶ score changes ─▶ classify ─▶ ScoreEvents ─┐
+      ─▶ stabiliser (overs)  ─▶ overs changes ─▶ BallTicks ───────────────┴▶ align ─▶ balls.csv / .json
+```
+
+Status: ✅ built and checked · ⏳ waiting on input
+
+| Stage | File | Status |
+| --- | --- | --- |
+| Config + CLI | `config.py`, `__main__.py` | ✅ milestone 1 |
+| Parse / stabilise / classify / align | `parse.py`, `stabilizer.py`, `classify.py`, `align.py` | ✅ milestone 2 |
+| Video sampling, crop boxes, calibration | `video.py`, `roi.py`, `tools/calibrate_roi.py` | ✅ milestone 3 |
+| Preprocess + OCR + `--debug` readings | `preprocess.py`, `ocr.py`, `pipeline.py` (reading part), `output.py` (readings.csv) | ✅ milestone 4 (99% parsed where visible) |
+| Full pipeline and outputs | `pipeline.py` (`detect()`), `output.py` | ✅ milestone 5 (4/4 sixes on the sample video) |
+| Full match run | (no code) | ⏳ milestone 6: needs a full match video |
+| Ground truth + evaluation | `tools/commentary_to_truth.py`, `evaluate.py` | ✅ milestone 7 (macro F1 1.000 on the sample video) |
+| User guide | `README.md` | ✅ milestone 8 |
+| **Automatic scoreboard finding** (no calibration) | `locate.py`, `find.py`, `pipeline.py` (layouts) | ✅ steps 1–2: `run` finds the scoreboard when `--broadcaster` is left out (4/4 sixes on the sample video). ⏳ step 3 needs clips from other tournaments |
+
+Results on the sample video are in `README.md` under "Tested on", and the
+files are in `outputs/4ball/` (`balls.csv`, `eval.txt`, `readings.csv`, `crops/`).
+
+## Setup
+
+The project uses its own virtual environment on Python 3.13 in `.venv/`.
+Installed: `pytest`, `pyyaml`, `opencv-python`, `numpy`, `torch` + `torchvision`
+(CPU builds, from the PyTorch CPU index), `easyocr`. EasyOCR's models are in
+`~/.EasyOCR/model/`. Installing EasyOCR also adds `opencv-python-headless`,
+which breaks the calibration window, so it was removed and `opencv-python`
+reinstalled (see README, Setup).
+`requirements.txt` no longer lists pandas or scikit-learn: outputs use the
+standard `csv`/`json` modules and the metrics are plain Python (see milestones
+5 and 7). `pytesseract` and `tqdm` are marked optional there.
+Always run commands from `R:\FYP\boundary_check`. The project folder and the
+package share the name `boundary_check`, so running from `R:\FYP` makes Python
+find the wrong one.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m boundary_check --help
+```
+
+---
+
+## Milestone 1: Config loader and CLI
+
+**What:** reads the per-broadcaster settings file and provides the
+`python -m boundary_check run | evaluate` commands.
+
+**How:**
+- `load_config()` turns the YAML into two typed objects: `Settings` (the
+  `default:` block) and one `Broadcaster` per entry. Everything is validated
+  once, at load time, so the rest of the code can trust the values.
+- Unknown keys raise an error, so a typo like `upscal:` fails loudly instead
+  of silently using the default.
+- Boxes may be `null` until the calibration tool fills them in. `run` refuses
+  to start without a `score_box`.
+- The CLI uses `argparse`. `--start`/`--end` accept `HH:MM:SS`, `MM:SS` or
+  seconds. `run` and `evaluate` only check their inputs for now.
+
+**Files:**
+- `boundary_check/config.py`: `Settings`, `Broadcaster`, `Config`, `load_config()`, `ConfigError`
+- `boundary_check/__main__.py`: argument parsing, `cmd_run()`, `cmd_evaluate()`
+- `boundary_check/timeutil.py`: `parse_timestamp()` (moved here in milestone 3 so the tools can share it)
+- `config/broadcasters.yaml`: the settings themselves
+- `requirements.txt`, `.gitignore`, `pytest.ini`
+
+---
+
+## Milestone 2: From readings to labelled balls (no video needed)
+
+### Parsing OCR text (`parse.py`)
+
+**What:** turns raw OCR text such as `"145-3"` and `"16.4"` into values.
+
+**How:**
+- `clean_text()` removes whitespace and maps look-alike letters to digits (`O→0`, `l→1`, `S→5`, ...).
+- `parse_score()` uses a full-string regex, so `"12-3-0"` and `"1453"` fail.
+  It supports `runs_first` (`145-3`) and `wickets_first` (`3/145`), and
+  rejects impossible values (more than 10 wickets or 500 runs).
+- `parse_overs()` accepts `x.y` with a ball number from 0 to 5. A bare
+  `"17"` counts as `17.0` only if the previous value was `16.5`, or was
+  already `17.0` (nothing changed), **or if there is no previous value yet**
+  (the start of the video). The second case
+  was added after the sample video: it starts on a bare `19`, and without the
+  rule the first six had no ball to attach to, so the first two sixes were
+  merged into one row. Mid-video, a bare number is still rejected, because it
+  may be `17.3` with the `.3` lost.
+- Anything unclear returns `None`. The parser never guesses.
+
+**Key types:** `Score(runs, wickets)` and `Overs(over, ball)`.
+`Overs.balls` is the total legal balls bowled, so "next ball" is simply `+1`.
+
+### Stabiliser (`stabilizer.py`)
+
+**What:** turns noisy per-second readings into a clean list of changes.
+One instance tracks the score and another tracks the overs.
+
+**How:**
+- A new value is accepted only after `min_consistent_readings` identical
+  readings in a row. A one-frame misread never becomes an event.
+- A `None` reading (no overlay, a replay, unreadable text) changes nothing,
+  and it does not break a run of matching readings either.
+- A confirmed value is checked by a **validator**:
+  - score: runs and wickets cannot go down, and runs cannot jump by more than `max_run_jump`
+  - overs: the counter must move forward by exactly 1 ball
+  - a bigger jump is accepted only after a **long gap** and gets the `gap` flag
+  - a drop to a low score with 0 wickets in over 0 counts as a **new innings**
+    (the counter goes up, no event is emitted)
+- The timestamp of a change is when the new value was **first seen**, not when it was confirmed.
+- "Long gap" means the stable value hasn't been *seen on screen* for
+  `long_gap_seconds`. A score that sits unchanged but visible is not a gap.
+- Innings check: each stabiliser is given the other one's latest reading as
+  `context`. A score drop counts as a new innings only if the overs read 0.x,
+  and an overs drop only if the score is low with 0 wickets. This stops an
+  OCR misread such as "14-0" for "145-0" from resetting the innings.
+
+**Key types:** `Stabilizer`, `Change`, `Verdict`, and the factories
+`make_score_stabilizer()` / `make_overs_stabilizer()`.
+
+### Classification (`classify.py`)
+
+**What:** labels each score change as `SIX`, `FOUR` or `NO BOUNDARY`.
+
+**How:** `classify_delta(runs_delta, wickets_delta)` applies the table from the spec:
+
+| Change | Label | Flag |
+| --- | --- | --- |
+| +6, or +7 (six off a no-ball) | SIX | |
+| +4 | FOUR | |
+| +5 | NO BOUNDARY | `ambiguous_5` |
+| any wicket fell | NO BOUNDARY | `wicket` |
+| anything else | NO BOUNDARY | |
+
+A change flagged `gap` is always NO BOUNDARY, because it may cover several balls.
+
+**Key types:** `ScoreEvent`, and the constants `SIX`, `FOUR`, `NO_BOUNDARY`, `LABEL_STRENGTH`.
+
+### Alignment (`align.py`)
+
+**What:** builds one row per delivery from score events and over ticks.
+
+**How:**
+- Each overs change becomes a `BallTick` (one legal ball). Each one starts as a NO BOUNDARY dot ball.
+- Each score event goes to the nearest **free** tick in the same innings within
+  `ball_match_tolerance_seconds`.
+- If every nearby tick is already taken, the event is merged into the nearest
+  one: the stronger label wins, and the row gets the `merged_events` flag and
+  a `notes` entry.
+- If no tick is nearby, the change came from an extra (wide or no-ball). It
+  becomes its own row with `is_extra_delivery=True` and `over` such as `"16.3+"`.
+- Without an overs box (`ticks=None`), every score event becomes its own row and dot balls are not listed.
+- Rows are sorted by time and numbered with `ball_id = 1..N`.
+
+**Key types:** `BallTick`, `BallRow`, `align()`, `tick_from_change()`.
+
+### Tests
+
+`tests/test_parse.py`, `tests/test_stabilizer.py`, `tests/test_classify.py`
+and `tests/test_align.py` (56 tests) cover every case in section 8 of the spec,
+plus a few edge cases: no false innings reset, a steady score is not a gap,
+and confidence averaging.
+
+---
+
+## Milestone 3: Reading the video and calibrating the boxes
+
+### Frame sampler (`video.py`)
+
+**What:** yields about one frame per second from the full video, as
+`(frame_idx, timestamp_sec, frame)`.
+
+**How:**
+- It visits every frame with `cap.grab()`, which moves forward without
+  decoding the image, and only decodes (`cap.retrieve()`) every `step`-th
+  frame, where `step = round(fps × sample_every_seconds)`. Sequential grabbing
+  is fast and lands on exactly the right frame. Seeking for every sample would
+  be slow and lands inaccurately on many codecs.
+- `--start` does one seek (`CAP_PROP_POS_FRAMES`), then reads back where the
+  decoder actually landed. `--end` stops the loop.
+- Timestamps are `frame_idx / fps`, always counted from the start of the file.
+- `read_frame_at()` returns a single frame, for the calibration tool.
+- `probe()` returns `VideoInfo` (fps, frame count, size). A video without an
+  fps raises `VideoError`, because every timestamp depends on it.
+
+### Crop boxes (`roi.py`)
+
+**What:** cuts the score and overs boxes out of a frame.
+
+**How:**
+- `scale_box()` resizes a box drawn at `reference_resolution` to the video's
+  real resolution (e.g. boxes drawn on 1080p, used on 720p).
+- `crop()` clamps the box to the frame and returns a **copy** of the pixels.
+  A box completely outside the frame raises an error that says to recalibrate.
+- `video_boxes()` gives both boxes for a broadcaster, already scaled.
+
+### Calibration tool (`tools/calibrate_roi.py`)
+
+**What:** you draw the boxes once per broadcaster, and the tool saves them into
+`config/broadcasters.yaml`.
+
+**How:**
+- Grabs the frame at `--at`. Small videos are shown enlarged (640 px wide is
+  shown ×2) so a tight box is easy to draw. The box is mapped back to real
+  pixels, rounding outwards so no digit is cut off (`unzoom_box()`).
+- `cv2.selectROI` is used once for the score and once for the overs (C skips the overs).
+- With no display, or with `--manual`, the frame is saved as a PNG and you type `x y w h`.
+- Saves check images to `outputs/calibration/<broadcaster>/`: `calib_score.png`
+  and `calib_overs.png` (the crops), `calib_boxes.png` (the frame with both
+  boxes drawn) and `calib_frame.png`.
+
+### Saving boxes without losing comments (`config.py`, `save_broadcaster_boxes()`)
+
+Rewriting the file with PyYAML would delete every comment, so the function edits
+the text instead: it replaces only that broadcaster's block, or appends a new
+one. It writes a temporary file, reloads it, and replaces the real file only if
+the settings and every other broadcaster are unchanged. Re-calibrating keeps
+the broadcaster's `score_format` and `score_separators`.
+
+### Tests
+
+- `tests/test_video.py` writes a synthetic clip in which every frame shows its
+  own frame number as black and white stripes, then checks that the sampler
+  returns exactly the frames it claims to.
+- `tests/test_roi.py`, `tests/test_config_save.py` and `tests/test_calibrate.py`
+  cover box scaling and clamping, YAML updating and the tool's helpers.
+- 78 tests in total (as of the bare-overs change).
+
+---
+
+## Milestone 4: Preprocessing, OCR and debug readings
+
+Status: done. On the sample video, in the 98 seconds where the scorebar is
+visible in the calibrated layout, EasyOCR parsed the score in 99.0% and the
+overs in 98.0% (target 90%), all values correct. Its one stray misread
+(overs `9.2` at 52 s, during a layout change) lasted a single frame, so the
+stabiliser ignored it.
+
+### Preprocessing (`preprocess.py`)
+
+**What:** turns a small colour crop into clean black-on-white text for OCR.
+
+**How:** grayscale → enlarge ×`upscale` (cubic) → light blur → threshold
+(`otsu`, `adaptive` or `none`) → if the result is mostly black (light text
+on a dark bar), invert it → add a 10 px white border. On the sample video this
+gives clean digits even when the web player's controls cover the bar (see
+`outputs/calibration/icc_wt20_2016/preprocessed_check.png`).
+
+### OCR engines and crop cache (`ocr.py`)
+
+**What:** one interface, `read(img) -> (text, confidence)`, with two engines and a cache.
+
+**How:**
+- `EasyOcrEngine`: loads the reader once. Uses `readtext` with an allowlist of
+  `0123456789-/.`, drops pieces below `ocr_min_confidence`, sorts the pieces
+  left to right and joins them.
+- `TesseractEngine`: `--psm 7` (one line) with the same allowlist. It needs the
+  Tesseract program installed separately. Not tested yet.
+- Both are imported only when created (`make_engine()`). If one is missing,
+  `OcrError` says exactly how to install it.
+- `CachedOcr`: one per box. `read(crop, ts)` converts the crop to grayscale and
+  compares it with the crop that was last OCR'd. If no more than
+  `crop_change_percent` % (1%) of the pixels changed brightness by more than
+  `crop_pixel_change` (40), the cached text is reused. A **safety refresh**
+  forces OCR anyway once `ocr_refresh_seconds` (10 s) have passed since the
+  last run, so a change the test misses is caught before the next ball.
+  Comparing with the last OCR'd crop, not the previous second's, means a slow
+  fade still triggers OCR in the end. `refreshes` counts the forced runs, and
+  `summary.txt` reports them.
+
+**Why not the spec's test:** the spec reused the text when the *average*
+pixel difference was below 2.0. The sample video is a re-encoded screen
+recording, so every pixel of an unchanged score wobbles by about 2–3, and OCR
+ran 153 of 173 seconds. Noise is "many pixels, small change" and a new digit
+is "few pixels, big change". An average mixes the two up; the share test
+separates them: in grayscale, noise was about 0.1%, and the smallest real
+change 4.6% (overs `19.2` → `19.3`). Result on the sample video: OCR runs
+went from about 155 to 68 per box and the run time from 57 s to 30 s, with
+an identical `balls.csv`. The old run is kept in `outputs/4ball_mean_diff/`.
+
+### Reading one frame (`pipeline.py`, `ScoreboardReader`) and readings.csv (`output.py`)
+
+**What:** `ScoreboardReader.read()` crops both boxes from one frame, OCRs them
+through the cache, and parses each one into a `Reading`.
+
+**How:**
+- With `--debug`, it saves the raw and preprocessed crop for every second where
+  OCR actually ran (`crops/t00038.00_score.png`, `..._score_raw.png`).
+- `write_readings_csv()` writes one row per sampled second: raw text,
+  confidence, parsed value, and whether OCR ran or the cache was used.
+- (In milestone 4 a function `collect_readings()` drove this loop. Milestone 5
+  replaced it with `detect()`.)
+
+### Tests
+
+`tests/test_preprocess.py` and `tests/test_ocr.py` (cache behaviour, the
+missing-EasyOCR error). The reading loop is tested in `tests/test_pipeline.py`
+(see milestone 5).
+
+---
+
+## Milestone 5: Full pipeline and outputs
+
+Status: done. Real run on the sample video: SIX on 19.1 to 19.4 of innings 2,
+evaluated at macro F1 1.000. `EasyOcrEngine` hides two harmless PyTorch
+CPU warnings (pinned memory, a deprecated quantisation call) by their exact
+message, because in PowerShell they looked like errors.
+
+### `detect()` (`pipeline.py`)
+
+**What:** runs the whole module on one video and returns a `RunResult`
+(readings, score events, ball ticks, ball rows, OCR counts, run time).
+
+**How, for every sampled second:**
+1. `ScoreboardReader.read()` → a `Reading`. The overs stabiliser's
+   `stable_value` (confirmed by several readings) is passed as the previous
+   overs value for the bare-number rule.
+2. The score goes into the score stabiliser and the overs into the overs
+   stabiliser. Each gets the *other* one's latest readable value as `context`,
+   so an innings change needs both to agree.
+3. An accepted score change → `classify_change()` → `ScoreEvent`. An accepted
+   overs change → `tick_from_change()` → `BallTick`.
+
+At the end, `align()` builds the ball rows. `initial_over` (the first stable
+overs value) names any extra bowled before the first tick.
+
+- `--first-innings N` starts the innings counter at N. The sample video is
+  the chase, so it uses 2. This is threaded through
+  `make_score_stabilizer` / `make_overs_stabilizer` (`first_innings`) and
+  `align` (`initial_innings`).
+- Progress: a `tqdm` bar if tqdm is installed, else a line every 10%
+  (`_with_progress()`).
+
+### Outputs (`output.py`)
+
+`write_run_outputs()` writes `balls.json`, `balls.csv` (fields in the spec's
+order, `BALL_FIELDS`), `events.csv`, `summary.txt`, and with `--debug`
+`readings.csv`. Written with the standard `csv` and `json` modules, so pandas
+is not needed. In the CSV, `flags` are joined with `;`.
+
+### CLI
+
+`run` now always writes the outputs and exits with 0. `--debug` adds
+`readings.csv` and `crops/`.
+
+### Tests (`tests/test_pipeline.py`)
+
+- A scripted fake engine checks that OCR runs only when a crop changes, plus
+  the debug crops and `--start`/`--end`.
+- `LevelEngine` reads each box's flat grey level as a known text. A synthetic
+  video replays the sample's four-six over, including the hidden-scoreboard
+  replays, and the test expects four SIX rows on 19.1 to 19.4 of innings 2,
+  with the right scores and timestamps. Also tested: dot balls, no overs box,
+  and every output file.
+
+---
+
+## Milestone 6: Full match run
+
+No new code. It needs EasyOCR and a full match video. Run `run` on the whole
+match and check that `summary.txt`'s SIX and FOUR counts are close to the
+scorecard's 6s and 4s.
+
+---
+
+## Milestone 7: Ground truth and evaluation
+
+### `tools/commentary_to_truth.py`
+
+**What:** turns hand-copied ESPNcricinfo or Cricbuzz commentary (one text file
+per innings) into a truth CSV: `innings, over, is_extra, label, text`.
+
+**How:**
+- A ball starts at a line beginning with an over number (`16.4`).
+- Its result line must read `Bowler to Batter,` (`RESULT_LINE`). The comma
+  stops prose such as "2.5 overs to go" from being taken as a ball.
+- The upper-case words `SIX` or `FOUR` on the result line give the label.
+  Lower-case "four" in the prose is ignored.
+- `wide` or `no ball` on the result line marks an extra.
+- Newest-first text (ESPNcricinfo) is detected (more steps down than up) and reversed.
+
+### `evaluate.py`
+
+**What:** compares `balls.csv` with a truth CSV and writes a report.
+
+**How:**
+- **Matching balls:** the scoreboard shows overs *after* a ball (the 6th ball
+  of over 17 is `17.0`), while commentary names the ball (`16.6`). Both become
+  "legal balls bowled so far" (102). Extras: scoreboard `16.3+`, and commentary
+  lists the same wide as `16.4`, so both become "extra 1 after ball 99".
+  This is the key `(innings, balls, extra number)`.
+- Only the stretch of each innings that both files cover is scored. A ball
+  missing on one side counts as NO BOUNDARY there, so a missed SIX is still a
+  false negative.
+- Metrics in plain Python, matching scikit-learn's defaults: precision, recall
+  and F1 per label, macro average, accuracy, a 3×3 confusion matrix, and
+  boundary TP/FP/FN as in Table 3 of the paper. scikit-learn is not needed.
+- Without over numbers (no overs box) only the SIX and FOUR totals are compared.
+- The report appends the run's `summary.txt` (parse rate, run time) if it
+  sits next to `balls.csv`.
+
+### Truth for the sample video
+
+`data/truth/4_ball_six.csv`: four SIXes, 19.1 to 19.4 of the 2nd innings.
+
+### Tests
+
+`tests/test_evaluate.py` (numbering, metrics, extras, shared range, errors,
+CLI) and `tests/test_commentary.py` (both commentary layouts, prose traps,
+CLI), written with made-up commentary.
+
+---
+
+## Milestone 8: README
+
+`README.md`: setup, calibration, run, outputs, ground truth, evaluation,
+settings, and limitations (the spec's list plus what the sample video showed).
+
+---
+
+## Automatic scoreboard finding ("find, then follow")
+
+**Why:** fixed pixel boxes only work for the one scoreboard design they were
+drawn on, and every league and tournament has its own. The module should find
+the scoreboard by itself. The plan:
+
+| Step | What | Status |
+| --- | --- | --- |
+| 1 | `locate.py`: from OCR'd text in sampled frames, decide where the score and overs are | ✅ done |
+| 2 | OCR the bottom band of ~40 frames, write a check image, use the found boxes in `run` when `--broadcaster` is left out | ✅ done |
+| 3 | Test on clips from different tournaments | ⏳ needs 2–3 clips |
+| 4 | (Optional) search again if the design changes mid-match | ⏳ |
+
+"Find" runs once per video, because OCR on a whole band takes about 2 s per
+frame (about 7 hours for a T20 match if done every second). "Follow" is the
+existing fast per-second pipeline on the found boxes.
+
+### Step 1: `locate.py`
+
+**Input:** `FrameText(ts, pieces)` per sampled frame, where each `TextPiece`
+is one piece of OCR'd text with its box and confidence. **Output:**
+`LocateResult` with one or more `Layout`s (main first): `score_box`, either
+`overs_in_score_box=True` (the overs follow the score in the same text, e.g.
+`137-6 19.2`) or a separate `overs_box`, plus `score_format` and how often it
+was seen.
+
+**How the real scoreboard is told apart from other text:**
+1. **Pattern** (`score_candidates()`): two numbers joined by `-` or `/`
+   (`137-6`, `3/145`), not part of a longer chain, so bowler figures
+   `2.4-0-31-1` don't match. Overs are taken from straight after the score in
+   the same piece, or from a separate piece on the same line that has a decimal
+   (`16.4`, `16.4 OV`). A bare `19` on its own is too often something else.
+2. **Same place** (`_group_by_position()`): candidates from different frames
+   are grouped if they are on the same line and their left edge, right edge or
+   centre is within one text height. Text keeps one anchor as its digits
+   change. Plain overlap was not enough: the sample's two layouts overlap by
+   more than half but are 70 px apart.
+3. **Behaves like a score** (`_consistency()`): in time order, runs and
+   wickets must not go down (at least 80% of steps), except for a new innings.
+   The main layout must be seen in at least 3 frames. A score that changes
+   beats a static one (e.g. a first-innings total in a chase panel).
+4. **Second layouts** (`_agreement()`): another group is kept only if it shows
+   the same score as the main one at about the same time (runs within 12,
+   wickets within 1). This rejected a bowler-figures panel (`0-29 2.2`) found
+   in the real sample video.
+5. **Box** (`_final_box()`): the union of the group's boxes, with glitches
+   dropped (a box edge more than 2 text heights from the usual one, e.g.
+   when OCR merged `WI` into the score), plus a margin of ¼ text height.
+   The box never grows into neighbouring text on the left or right, or above
+   or below.
+
+**Tested on real EasyOCR output** (bottom 30% of 40 frames of the sample
+video, about 80 s on CPU): it found layout A in 22 frames and layout B in
+3, `runs_first`, overs in the same box. The crops show the score and overs
+cleanly in both layouts (`outputs/4ball/auto_located_crops.png`).
+
+**Tests:** `tests/test_locate.py`, made-up detections modelled on the real
+output: both layouts, distractors, a separate overs piece, `wickets_first`, a
+static total, the bowler panel, misreads, a new innings, glitched pieces,
+neighbour clipping.
+
+### Step 2: connecting it to `run`
+
+**`find.py` (pass 1, once per video):**
+- `sample_times()`: `find_frames` (40) moments spread over the whole video
+  (or `--start`/`--end`), the middle of 40 equal slices.
+- `strip_text()`: crops a horizontal strip (`search_bands`, bottom 30% first)
+  and enlarges it to 720p size if the video is smaller, because OCR finds
+  small text badly. It runs `detect()` and maps the boxes back to full-frame
+  pixels.
+- `find_scoreboard()`: OCRs the strip of every sampled frame, calls
+  `locate()`, and tries the next strip (the top 30%) only if nothing was found.
+- `save_found()` / `load_found()`: `scoreboard.json` in the output folder,
+  with the video's path, size and modification time. A later run on the same,
+  unchanged file reuses it (`--find-again` forces a new search). Anything
+  unreadable just means searching again.
+- `write_check_image()`: `scoreboard_found.png`, a frame with each layout's
+  box drawn and numbered.
+
+**`ocr.py`:** `EasyOcrEngine.detect()` finds all text in an image. It uses no
+allowlist, so team names stay letters instead of turning into digit strings
+that look like scores. `read()` now keeps spaces and brackets
+(`ALLOWLIST = "0123456789-/.() "`) and joins pieces with a space: in a shared
+box the space is what separates `137-6` from `19.2`.
+
+**`parse.py`:** `parse_scorebar()` reads score and overs from one text:
+`"137-6 19.2"`, `"145-3 (16.4)"`, and `"149-619.2"` when the space was lost
+(only if exactly one split is valid). If the score part doesn't parse, both
+are `None`, so a box that caught only `"6 19.2"` is never half-read.
+`clean_text()` now also drops brackets.
+
+**`pipeline.py`:** `BoxLayout` describes one layout in this video's pixels
+(score box, overs box or `overs_in_score_box`, format). Hand calibration
+(`layouts_from_broadcaster`) and automatic finding (`layouts_from_found`)
+both become a list of these. `ScoreboardReader.read()` tries the layouts in
+order and stops at the first one where score and overs both parse, so the
+second layout is only OCR'd when the main one fails (124 s → 86 s on the
+sample). `Reading.layout` records which layout gave the reading. `RunResult`
+now has `ocr_runs` and `boxes` (all boxes together) and `corrections`.
+`detect()` accepts a `Broadcaster` or a list of `BoxLayout`.
+
+**`stabilizer.py`, self-correction (new):** found on the real run. The
+scorebar sliding in at 0–2 s was read as `4-6` by the wider auto box, and was
+accepted. The real `137-6` was then rejected as a +133 jump until the 60 s
+gap rule, and two sixes were lost. Now, if the same rejected value has been
+read for `correction_seconds` (10 s) and the accepted value has not been seen
+since, the accepted value is replaced (`_should_correct()`). No event is
+emitted, so a correction can never become a boundary, and each one is listed
+in `summary.txt`. This covers the score and the overs.
+
+**`__main__.py`:** `--broadcaster` is optional. Without it, `_find_or_reuse()`
+finds (or reuses) the scoreboard, prints the layouts and writes the check
+image. If nothing is found, it says to calibrate by hand. `--find-again` forces
+a new search.
+
+**Result on the sample video (no calibration):** both layouts found, SIX on
+19.1–19.4, macro F1 1.000, one correction (`4-6` → `137-6`). About 80 s to
+find, then 86 s to read (`outputs/4ball_auto/`).
+
+**Tests:** `tests/test_find.py` (sampling, strip coordinates and
+enlargement, the top-strip fallback, nothing found, save/reuse/invalidation,
+the check image, and the full `run` with no `--broadcaster`: find, then
+reuse, then `--find-again`), `parse_scorebar` cases in `tests/test_parse.py`,
+shared-box and two-layout runs in `tests/test_pipeline.py`, and
+self-correction in `tests/test_stabilizer.py`.
+
+---
+
+**Tests: 160 in total**, all passing, and none of them needs EasyOCR.
+
+---
+
+## Data
+
+- `R:\FYP\sample videos\4_ball_six.mp4`: the last over of the WT20 2016 final
+  (1328×744, 30 fps, 2.9 min), with four sixes in a row: 137-6 → 143-6 → 149-6 →
+  155-6 → 161-6, overs 19 → 19.4. The correct output is SIX on balls 19.1, 19.2,
+  19.3 and 19.4. It is a screen recording of a web player (played at about
+  1.5×), and the player's controls cover the scorebar at about 21 s and 151–157 s.
+  - Calibrated as broadcaster `icc_wt20_2016`. Check images are in
+    `outputs/calibration/icc_wt20_2016/`, including `crops_over_time.png`.
+  - The scorebar has **two layouts**: A = `ENG v WI 137-6 19` (most of the
+    time) and B = `WI 149-6 19.2` (about 23–25 s, 49–51 s and 164–168 s).
+    The boxes fit layout A. In layout B the crops read as no score, so those
+    seconds are skipped. All four sixes are visible in layout A.
+  - At the start the overs show a bare `19`, not `19.0`. `parse_overs()`
+    handles this (see milestone 2). `tests/test_align.py` has a test that
+    copies this video's scoreboard text second by second and checks for four
+    SIX rows on 19.1 to 19.4.
+- `data/videos/`: full match videos (ignored by git).
+- `data/truth/`: ground-truth CSVs (milestone 7).

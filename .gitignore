@@ -1,0 +1,15 @@
+# Match videos are large (and broadcast footage) and should not go into git
+data/videos/
+*.mp4
+*.avi
+*.mkv
+*.mov
+# Each run writes its own folder here (also holds crops from the videos)
+outputs/
+# Left behind only if a config save is interrupted
+*.yaml.tmp
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

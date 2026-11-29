@@ -1,0 +1,30 @@
+default:
+  sample_every_seconds: 1.0        # paper uses 1 fps (Guntuboina et al. §4.2)
+  ocr_engine: easyocr              # easyocr | tesseract
+  ocr_min_confidence: 0.40         # EasyOCR only; drop lower-confidence text
+  upscale: 3                       # enlarge crop before OCR
+  threshold: otsu                  # otsu | adaptive | none
+  min_consistent_readings: 2       # stabiliser: N identical readings in a row
+  max_run_jump: 7                  # larger jumps are rejected as OCR errors...
+  long_gap_seconds: 60             # ...unless no reading was accepted for this long
+  correction_seconds: 10           # a rejected value read this long replaces a misread stable one (0 = off)
+  crop_change_percent: 1.0         # OCR cache: re-run OCR only if more than this % of pixels...
+  crop_pixel_change: 40            # ...changed brightness by more than this (0-255)
+  ocr_refresh_seconds: 10          # ...or if OCR has not run for this long (0 = never force)
+  ball_match_tolerance_seconds: 10 # max gap between score change and over tick
+  find_frames: 40                  # automatic finding: frames sampled across the video
+  search_bands: [[0.7, 1.0], [0.0, 0.3]]   # strips searched in order (top, bottom as share of height)
+
+broadcasters:
+  example_broadcaster:             # rename to e.g. psl_2025, ptv_sports, sky
+    reference_resolution: [1920, 1080]   # resolution the boxes were drawn at
+    score_box: null                      # [x, y, w, h] in pixels, around "145-3" only
+    overs_box: null                      # [x, y, w, h] around "16.4"; null if not shown
+    score_format: runs_first             # runs_first ("145-3") | wickets_first ("3/145")
+    score_separators: "-/"
+  icc_wt20_2016:
+    reference_resolution: [1328, 744]
+    score_box: [353, 674, 84, 25]
+    overs_box: [447, 673, 63, 27]
+    score_format: runs_first
+    score_separators: "-/"
