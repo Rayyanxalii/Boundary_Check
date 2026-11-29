@@ -56,6 +56,29 @@ def tick_from_change(change: Change[Overs]) -> BallTick:
                     before_last_seen=change.before_last_seen)
 
 
+def ticks_from_change(change: Change[Overs], step_seconds: float = 1.0) -> list[BallTick]:
+    """The legal balls one accepted overs change stands for: usually one.
+
+    For an "inferred_ball" change (x.5 -> (x+1).1, the end of the over never
+    read), two: first the inferred ball (x+1).0, then the ball that was read.
+    The inferred ball's result was shown right after x.5 was last on screen,
+    so its tick is placed one sample after that moment; a score change at
+    the end of the over then matches it. The ball that was read has no
+    "old value last seen" of its own (the old value, x+1.0, never showed).
+    """
+    if "inferred_ball" not in change.flags or change.before_last_seen is None:
+        return [tick_from_change(change)]
+    flags = tuple(f for f in change.flags if f != "inferred_ball")
+    end_of_over = Overs(change.after.over, 0)
+    inferred_ts = min(change.before_last_seen + step_seconds, change.ts)
+    return [
+        BallTick(ts=inferred_ts, innings=change.innings, over=end_of_over,
+                 flags=flags + ("inferred_ball",), before_last_seen=change.before_last_seen),
+        BallTick(ts=change.ts, innings=change.innings, over=change.after, flags=flags,
+                 before_last_seen=None),
+    ]
+
+
 def align(events: list[ScoreEvent], ticks: list[BallTick] | None,
           tolerance_seconds: float, initial_over: Overs | None = None,
           initial_innings: int = 1, start_ts: float = 0.0) -> list[BallRow]:

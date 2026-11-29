@@ -31,7 +31,9 @@ MIN_FRAMES_MAIN = 3           # the main scoreboard must be found in at least th
 MIN_FRAMES_EXTRA = 2          # ...and a second layout in at least this many
 MIN_CONSISTENCY = 0.8         # share of time steps where the score did not go backwards
 MAX_LAYOUTS = 3
-OVERS_MAX_GAP_HEIGHTS = 8     # a separate overs piece must be this close (in text heights)
+OVERS_MAX_GAP_HEIGHTS = 4     # a separate overs piece must be this close (in text heights)
+MAIN_FRAMES_SHARE = 0.5       # candidates seen at least this share as often as the most-seen...
+                              # ...compete on text size: the team score is the biggest number
 PAD_HEIGHT_FRACTION = 0.25    # margin added around a box, as a share of the text height
 OUTLIER_HEIGHTS = 2.0         # a box edge this far (in text heights) from the usual is a glitch
 SAME_SPOT_HEIGHTS = 1.0       # how far (in text heights) a box's anchor may move between frames
@@ -94,10 +96,14 @@ class LocateResult:
 _SCORE = re.compile(r"(?<![\d./-])(\d{1,3})\s*([-/])\s*(\d{1,3})(?![\d./-])")
 # Overs written straight after the score: "19", "19.2", "(19.2)", "19.2 ov".
 _OVERS_AFTER = re.compile(r"^\s*[(\[]?\s*(\d{1,2}(?:\.[0-5])?)(?![\d.])")
-# A separate overs piece must have the decimal ("16.4", "OVERS 16.4", "(16.4 ov)"):
-# a bare "19" on its own is too often something else (runs needed, balls left).
-_OVERS_PIECE = re.compile(r"^\s*(?:ov(?:ers)?\.?\s*)?[(\[]?\s*(\d{1,2}\.[0-5])\s*[)\]]?"
-                          r"\s*(?:ov(?:ers)?)?\s*$", re.IGNORECASE)
+# A separate overs piece, as OCR actually returns it: "16.4", "(16.4 ov)",
+# "OVERS 16.4", "2.4 /20" (out of 20 overs), but also with the small decimal
+# point lost ("24" for 2.4, "0." for 0.1). Only the box's POSITION is taken
+# from these pieces; the values are read later, every second, by parse_overs().
+# To keep other numbers out, the piece must be right next to the score
+# (OVERS_MAX_GAP_HEIGHTS) and nothing else may be in it.
+_OVERS_PIECE = re.compile(r"^\s*(?:ov(?:ers)?\.?\s*)?[(\[]?\s*\d{1,2}(?:\.\d?)?\s*(?:/\s*\d{1,3})?"
+                          r"\s*[)\]]?\s*(?:ov(?:ers)?)?\s*$", re.IGNORECASE)
 
 
 def score_candidates(frame: FrameText) -> list[ScoreCandidate]:
@@ -124,13 +130,19 @@ def _valid(runs: int, wickets: int) -> bool:
 
 
 def _nearby_overs_piece(score: TextPiece, frame: FrameText) -> TextPiece | None:
+    """The overs piece closest to the score: beside it on the same line
+    ("145-3 | 16.4"), or stacked right above or below it (small "4.1"
+    printed over a big "40-2")."""
     best, best_gap = None, None
     for piece in frame.pieces:
         if piece is score or piece.conf < MIN_PIECE_CONF or not _OVERS_PIECE.match(piece.text):
             continue
-        if not _same_line(score.box, piece.box):
+        if _same_line(score.box, piece.box):
+            gap = _horizontal_gap(score.box, piece.box)
+        elif _stacked(score.box, piece.box):
+            gap = _vertical_gap(score.box, piece.box)
+        else:
             continue
-        gap = _horizontal_gap(score.box, piece.box)
         if gap <= OVERS_MAX_GAP_HEIGHTS * score.box[3] and (best_gap is None or gap < best_gap):
             best, best_gap = piece, gap
     return best
@@ -158,9 +170,8 @@ def locate(frames: list[FrameText], frame_size: tuple[int, int]) -> LocateResult
                           "numbers that only go up. Calibrate this video by hand.")
         return result
 
-    # A changing score beats a static one (e.g. a first-innings total shown in a
-    # chase panel); after that, the most often seen wins.
-    main.sort(key=lambda s: (s["changes"] > 0, s["frames"]), reverse=True)
+    best = _choose_main(main)
+    main = [best] + [s for s in main if s is not best]
     chosen = [main[0]]
     for other in sorted(usable, key=lambda s: s["frames"], reverse=True):
         if len(chosen) == MAX_LAYOUTS:
@@ -176,6 +187,23 @@ def locate(frames: list[FrameText], frame_size: tuple[int, int]) -> LocateResult
     frames_by_ts = {f.ts: f for f in frames}
     result.layouts = [_to_layout(s, frames_by_ts, frame_size) for s in chosen]
     return result
+
+
+def _choose_main(main: list[dict]) -> dict:
+    """The team score among the steady, score-like candidates.
+
+    1. A changing score beats a static one (e.g. a first-innings total shown
+       in a chase panel).
+    2. Among those seen about as often as the most-seen one, the biggest text
+       wins: a scorebar shows the team score larger than a bowler's figures
+       ("McCOY 1-0 (0.1)"), which change just as steadily and were seen one
+       frame MORE often than the team score in the WI vs IND test video.
+    3. Then the most often seen.
+    """
+    changing = [s for s in main if s["changes"] > 0] or main
+    most = max(s["frames"] for s in changing)
+    frequent = [s for s in changing if s["frames"] >= MAIN_FRAMES_SHARE * most]
+    return max(frequent, key=lambda s: (s["height"], s["frames"]))
 
 
 def _group_by_position(candidates: list[ScoreCandidate]) -> list[list[ScoreCandidate]]:
@@ -202,6 +230,7 @@ def _describe(cluster: list[ScoreCandidate]) -> dict:
         "cluster": cluster,
         "format": score_format,
         "values": values,
+        "height": median(c.piece.box[3] for c in cluster),
         "frames": len({c.ts for c in cluster}),
         "consistency": _consistency(values),
         "changes": sum(a[1:] != b[1:] for a, b in zip(values, values[1:])),
@@ -254,9 +283,15 @@ def _to_layout(s: dict, frames_by_ts: dict[float, FrameText], frame_size: tuple[
     score_box = _final_box([c.piece for c in cluster], cluster, frames_by_ts, frame_size)
     overs_box = None
     overs_in_score_box = in_piece * 2 >= len(cluster)
+    # The linked overs piece can land in more than one place: in the PAK vs
+    # ENG test video it is "2.4" in most frames, but just the "/20" total next
+    # to it when the overs were missed. Only the most common place counts.
+    separate = _most_common_place(separate)
     if not overs_in_score_box and len(separate) * 2 >= len(cluster):
+        # The score itself counts as a neighbour here, so the overs box can
+        # never grow into the score (beside it, or above/below it).
         overs_box = _final_box([c.overs_piece for c in separate], separate, frames_by_ts,
-                               frame_size, also_own=lambda c: c.piece)
+                               frame_size)
         if overs_box is not None and score_box is not None:
             # The score box must stop where the overs start (and the other way round).
             score_box, overs_box = _split_overlap(score_box, overs_box)
@@ -268,11 +303,23 @@ def _to_layout(s: dict, frames_by_ts: dict[float, FrameText], frame_size: tuple[
                   round(s["consistency"], 3), examples, example_ts)
 
 
+def _most_common_place(cands: list[ScoreCandidate]) -> list[ScoreCandidate]:
+    """The candidates whose overs piece sits in the most common place."""
+    groups: list[list[ScoreCandidate]] = []
+    for cand in cands:
+        for group in groups:
+            if _same_spot(cand.overs_piece.box, _median_box([c.overs_piece.box for c in group])):
+                group.append(cand)
+                break
+        else:
+            groups.append([cand])
+    return max(groups, key=len) if groups else []
+
+
 # ----------------------------------------------------------------- box maths
 
 def _final_box(pieces: list[TextPiece], cluster: list[ScoreCandidate],
-               frames_by_ts: dict[float, FrameText], frame_size: tuple[int, int],
-               also_own=None) -> Box:
+               frames_by_ts: dict[float, FrameText], frame_size: tuple[int, int]) -> Box:
     """Union of the pieces' boxes (glitches removed), plus a margin, without
     reaching into neighbouring text such as a team name."""
     boxes = [p.box for p in pieces]
@@ -291,8 +338,6 @@ def _final_box(pieces: list[TextPiece], cluster: list[ScoreCandidate],
     # Neighbours: other text beside, above or below, in the frames where this
     # was found. The box may grow into empty space but never into other text.
     own = set(map(id, pieces))
-    if also_own is not None:
-        own |= {id(also_own(c)) for c in cluster}
     for cand, piece in zip(cluster, pieces):
         px0, py0, px1, py1 = _edges(piece.box)
         for other in frames_by_ts[cand.ts].pieces:
@@ -319,14 +364,27 @@ def _final_box(pieces: list[TextPiece], cluster: list[ScoreCandidate],
 
 
 def _split_overlap(score: Box, overs: Box) -> tuple[Box, Box]:
-    sx0, sx1 = score[0], score[0] + score[2]
-    ox0, ox1 = overs[0], overs[0] + overs[2]
-    if sx0 < ox0 < sx1:          # overs to the right, overlapping
-        mid = (sx1 + ox0) // 2
-        return (sx0, score[1], mid - sx0, score[3]), (mid, overs[1], ox1 - mid, overs[3])
-    if ox0 < sx0 < ox1:          # overs to the left, overlapping
-        mid = (ox1 + sx0) // 2
-        return (mid, score[1], sx1 - mid, score[3]), (ox0, overs[1], mid - ox0, overs[3])
+    """Make the score and overs boxes not overlap, splitting along the side
+    where they meet: left/right when they sit on one line ("145-3 | 16.4"),
+    top/bottom when the overs are printed above or below the score (the
+    WI vs IND test video). Splitting a stacked pair left/right would cut the
+    score in half."""
+    sx0, sy0, sx1, sy1 = _edges(score)
+    ox0, oy0, ox1, oy1 = _edges(overs)
+    if _same_line(score, overs):
+        if sx0 < ox0 < sx1:          # overs to the right, overlapping
+            mid = (sx1 + ox0) // 2
+            return (sx0, sy0, mid - sx0, score[3]), (mid, oy0, ox1 - mid, overs[3])
+        if ox0 < sx0 < ox1:          # overs to the left, overlapping
+            mid = (ox1 + sx0) // 2
+            return (mid, sy0, sx1 - mid, score[3]), (ox0, oy0, mid - ox0, overs[3])
+        return score, overs
+    if sy0 < oy0 < sy1:              # overs below, overlapping
+        mid = (sy1 + oy0) // 2
+        return (sx0, sy0, score[2], mid - sy0), (ox0, mid, overs[2], oy1 - mid)
+    if oy0 < sy0 < oy1:              # overs above, overlapping
+        mid = (oy1 + sy0) // 2
+        return (sx0, mid, score[2], sy1 - mid), (ox0, oy0, overs[2], mid - oy0)
     return score, overs
 
 
@@ -369,5 +427,15 @@ def _same_line(a: Box, b: Box) -> bool:
     return _overlap(a[1], a[1] + a[3], b[1], b[1] + b[3]) >= 0.5 * min(a[3], b[3])
 
 
+def _stacked(a: Box, b: Box) -> bool:
+    """One above the other: mostly overlapping left to right, not on one line."""
+    return (not _same_line(a, b)
+            and _overlap(a[0], a[0] + a[2], b[0], b[0] + b[2]) >= 0.5 * min(a[2], b[2]))
+
+
 def _horizontal_gap(a: Box, b: Box) -> int:
     return max(0, max(a[0], b[0]) - min(a[0] + a[2], b[0] + b[2]))
+
+
+def _vertical_gap(a: Box, b: Box) -> int:
+    return max(0, max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3]))

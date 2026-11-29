@@ -142,7 +142,10 @@ One row of `balls.json` from the sample video:
 - `flags`: `ambiguous_5` (+5 runs: 5 wides or a four off a no-ball),
   `wicket` (a wicket fell on the same change), `gap` (the scoreboard was
   unreadable for over a minute, so balls may be missing), `merged_events`
-  (two score updates landed on one ball; `notes` lists both).
+  (two score updates landed on one ball; `notes` lists both), `inferred_ball`
+  (this end-of-over ball's overs value was never read: the overs went from
+  `x.5` straight to `(x+1).1`, so the ball `(x+1).0` certainly happened and was
+  added; its score change, if any, is still the one that was read).
 
 ## 4. If the scoreboard is not found: calibrate by hand
 
@@ -228,8 +231,8 @@ Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`,
    `wickets/runs`** in the bottom 30% of the frame (`search_bands`). A
    design that splits runs and wickets into separate graphics, or puts the
    score elsewhere, is not found: calibrate it by hand. Up to 3 layouts of one
-   scorebar are found. So far it is tested on one design (the sample video);
-   every new design can bring a new kind of look-alike text, so check
+   scorebar are found. So far it is tested on three designs (see "Tested
+   on"); every new design can bring a new kind of look-alike text, so check
    `scoreboard_found.png` on each new tournament. With hand calibration
    (`--broadcaster`), only the calibrated layout is read.
 4. **Ball times are estimates from the scoreboard, not from the action.**
@@ -299,8 +302,43 @@ Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`,
   With the spec's original cache test it was 57 s and about 155 runs each,
   with the same balls.
 
-This clip has no FOURs, dot balls, extras or innings change, so those paths
-are only covered by the automated tests so far. A full match is the next test.
+This clip has no FOURs, dot balls, extras or innings change.
+
+### Two more scoreboard designs (automatic finding, no calibration)
+
+Both are screen recordings of about 22 minutes of continuous play, run with
+`--first-innings 1`. The correct answers were checked in the frames (shot,
+ball reaching the rope, umpire's signal) and, for WI vs IND, against the
+broadcaster's own "BOUNDARIES" banner.
+
+| Video | Scorebar | Correct | Found | Balls listed | Total time |
+| --- | --- | --- | --- | --- | --- |
+| `pak_vs_eng.mp4` (3rd T20I, PAK batting, 0.2–4.4 overs) | `PAK 14-0 \| P \| 2.4 /20 \| …`, overs beside the score, written out of 20 | 3 FOUR, 2 SIX | **3 FOUR, 2 SIX** | all 27 legal balls (1.0 inferred) | 7 min 55 s (17 min/hour) |
+| `wi_vs_ind.mp4` (2nd T20I, IND batting, 0.1–4.2 overs) | small overs printed **above** a big `40-2`; bowler panel `McCOY 1-0 (0.1)` | 0 FOUR, 4 SIX, 3 wickets | **0 FOUR, 4 SIX, 3 wickets** | 21 of about 25 (4.0 inferred) | 8 min 43 s (20 min/hour) |
+
+(Total time = finding the scoreboard plus reading; the reading part alone
+took 6–8 minutes, and varied between runs on the same laptop.)
+
+What the first attempt on these videos got wrong, and was fixed:
+- **WI:** the bowler panel was taken as the scoreboard (seen in 32 frames
+  against 31 for the team score). Now the biggest text wins among
+  candidates seen about as often.
+- **PAK:** the overs were not found. OCR returns them as `0.2`, `24` (decimal
+  point lost), `1.4 /20` or just `20`. These are now all recognised.
+- **WI:** overs printed above the score were not linked; now they are.
+
+Known weaknesses seen here:
+- **Small overs text is not always read.** WI shows a completed over as a
+  lone digit (`1`, `2`, not `1.0`), and EasyOCR does not detect a single small
+  digit. When only that end-of-over ball is missed (`x.5` straight to
+  `(x+1).1`), the ball is now added and flagged `inferred_ball` (WI 4.0, PAK
+  1.0). Other missed overs readings still leave holes: in WI, the overs were
+  unreadable for over a minute around 1.0–1.1 (`gap`), and `1.4` was never
+  read, so `1.3` → `1.5` was treated as a misread. That cost 4 balls their
+  own row, and 5 score changes there were listed as extras (`1.3+`). The
+  boundaries and wickets were still all found and labelled.
+- **PAK `2-1`:** the broadcaster briefly showed a wicket (probably reversed on
+  review), then `2-0`. The module reports what was shown: one `wicket` row.
 
 ## Reference
 

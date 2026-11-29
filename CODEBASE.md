@@ -677,7 +677,85 @@ bottom-only default in `tests/test_find.py`.
 
 ---
 
-**Tests: 180 in total**, all passing, and none of them needs EasyOCR.
+## Second test: two new scoreboard designs
+
+Videos: `pak_vs_eng.mp4` and `wi_vs_ind.mp4`, about 22 min of continuous play
+each. Results are in README, "Tested on". The first run found the problems
+below; all were fixed, and the second run found every boundary (PAK 3 FOUR +
+2 SIX, WI 4 SIX + 3 wickets), with the 4-six video unchanged.
+
+**Debugging method:** the find pass's OCR text for each video was saved once,
+then `locate()` was re-run on it offline after every change (seconds instead
+of minutes of OCR).
+
+### Fixes in `locate.py`
+- **`_choose_main()`, the team score over a bowler panel:** WI's bowler figures
+  `McCOY 1-0 (0.1)` look like a score with overs, change steadily, and were
+  seen in 32 frames against 31 for the team score. Now: changing candidates
+  first; among those seen at least `MAIN_FRAMES_SHARE` (50%) as often as the
+  most-seen, the **largest median text height** wins (team score 28 px against
+  20 px in WI, 32 against 26 in PAK). `_describe()` now records `height`.
+- **`_OVERS_PIECE` matches overs as OCR really returns them:** `0.2`, `0.`,
+  `24` (decimal point lost), `1 /20`, `1.4 /20`, `20`. Only the box's position
+  comes from these. To keep other numbers out, `OVERS_MAX_GAP_HEIGHTS` went
+  from 8 to 4 text heights (the first video's "NEED 19" is about 7 away).
+- **`_nearby_overs_piece()` also links overs stacked above or below the
+  score** (`_stacked()`, `_vertical_gap()`), as in WI (`4.1` over `40-2`).
+- **`_most_common_place()`:** in PAK, when the overs were missed, the `/20`
+  next to them was linked instead. Only the overs pieces in the most common
+  place now build the overs box.
+- **`_split_overlap()` splits stacked boxes top/bottom.** It used to always
+  split left/right, which cut WI's score box in half and gave the overs box a
+  negative width.
+- `_final_box()`: the score now counts as a neighbour of the overs box, so the
+  overs box can't grow into it (the `also_own` exception was removed).
+
+### Fixes in `parse.py` (`parse_overs`)
+- **The total is dropped:** `2.4 /20`, `2.4/20`, `1 /20`, `2.4 20` (slash
+  lost), `1.4 /` (a sliver of the slash). Without a slash, a total is only
+  stripped after a decimal number, so a plain `20` is never cut.
+- **Decimal point lost (`_dot_lost`):** `24` is read as 2.4 only if the last
+  trusted overs were 2.3 or 2.4 (the same or the next ball). With no previous
+  value, only a leading zero is accepted (`02` → 0.2). The bare-number rule
+  now skips `0X`, which can never mean whole overs.
+
+### WI's lone-digit completed overs: inferring the end-of-over ball
+WI shows a completed over as `1`, `2`, … EasyOCR's text search does not find
+a single small digit (0 of 20 such crops). Tried on 20 crops: a gentler search
+(`text_threshold`/`low_text`) read 9, but some wrongly (`7`); more white space
+read 1; cutting the strip of video above the bar read 2; both together read 8.
+None is safe enough. The effect was that the next ball (`x.1`) was a jump of
+two balls, rejected as a misread for a while, so balls went missing.
+
+**Fix, without better OCR (`inferred_ball`):**
+- `overs_validator()` has a new verdict, `Verdict.ACCEPT_INFERRED`, for
+  exactly one jump: `x.5` straight to `(x+1).1`. The end-of-over ball between
+  them was certainly bowled. Any other two-ball jump (e.g. `1.2` → `1.4`) is
+  still rejected. The change is flagged `inferred_ball` (`_VERDICT_FLAGS`).
+- `align.ticks_from_change()` turns that one change into two balls:
+  `(x+1).0`, flagged `inferred_ball` and placed one sample after `x.5` was
+  last on screen (when its result appeared, so a score change on that ball
+  matches it), then `(x+1).1`, the ball that was read. The pipeline now uses
+  `ticks_from_change()`; `tick_from_change()` still gives one tick.
+- Results: PAK now lists all 27 legal balls (1.0 inferred, where it used to
+  be a `gap`). WI lists 21 of about 25 (4.0 inferred). WI's other holes are
+  not end-of-over cases: the overs were unreadable for over a minute around
+  1.0–1.1 (`gap`), and `1.4` was never read, so `1.3` → `1.5` was rejected,
+  then fixed by a correction (which adds no ball). Boundaries and wickets
+  are unchanged and correct in all three videos.
+
+### Tests
+`tests/test_locate.py`: WI-like frames (bowler panel seen more often, overs
+stacked above, the score box not cut), PAK-like frames (overs with `/20`, a
+lost dot, a misplaced `/20`), and a far-away number that must not be taken as
+overs. `tests/test_parse.py`: overs as OCR really reads them.
+`tests/test_stabilizer.py`, `tests/test_align.py`, `tests/test_pipeline.py`:
+the inferred end-of-over ball (accepted only for `x.5` → `(x+1).1`, two ticks,
+a six on the inferred ball, end to end on a synthetic video).
+
+---
+
+**Tests: 206 in total**, all passing, and none of them needs EasyOCR.
 
 ---
 

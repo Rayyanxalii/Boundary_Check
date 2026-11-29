@@ -218,6 +218,28 @@ def test_no_overs_box_lists_score_changes_only(four_sixes_video):
     assert [(b.over, b.label) for b in result.balls] == [("", SIX)] * 4
 
 
+def test_unreadable_end_of_over_is_inferred(tmp_path):
+    # Like WI vs IND: at the end of the over the overs box shows something
+    # OCR cannot read (noise here) while the score goes up by 6, then "19.1".
+    rng = np.random.default_rng(2)
+    levels = {"18.5": 230, "19.1": 200}                 # reuse two overs levels
+    table = {**TEXT_BY_LEVEL, 230: "18.5", 200: "19.1"}
+    timeline = [(0, 10, "137-6", "18.5"), (10, 20, "143-6", None), (20, 30, "143-6", "19.1")]
+
+    def paint(frame, t):
+        for start, end, score, overs in timeline:
+            if start <= t < end:
+                fill(frame, SCORE_BOX, SCORE_LEVELS[score])
+                x, y, w, h = OVERS_BOX
+                frame[y:y + h, x:x + w] = (rng.integers(0, 255, (h, w, 3), np.uint8) if overs is None
+                                           else levels[overs])
+    video = write_video(tmp_path / "over_end.avi", 5, 30, paint)
+
+    result = detect(video, broadcaster(), SETTINGS, LevelEngine(table))
+    assert [(b.over, b.label, b.flags) for b in result.balls] == [
+        ("19.0", SIX, ["inferred_ball"]), ("19.1", NO_BOUNDARY, [])]
+
+
 def test_dot_balls_appear_as_no_boundary(tmp_path):
     # Overs move on, score stays: two dot balls
     timeline = [(0, 10, "137-6", "19"), (10, 20, "137-6", "19.1"), (20, 30, "137-6", "19.2")]

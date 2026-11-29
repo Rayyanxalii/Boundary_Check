@@ -206,6 +206,82 @@ def test_glitched_piece_does_not_stretch_the_box():
     assert layout.score_box[0] >= 270       # still starts after "WI"
 
 
+# ------------------------------------- the two scoreboards from the second test
+
+def wi_frame(ts, score, overs, bowler):
+    """WI vs IND: small overs printed ABOVE a big team score, and a bowler
+    panel 'McCOY 1-0 (0.1)' that looks like a score with overs."""
+    pieces = [p(213, 655, 64, 20, "ROHIT"), p(411, 677, 48, 20, "0(0)"),
+              p(480, 670, 52 + 8 * (len(score) - 3), 28, score),
+              p(877, 655, 72, 20, "McCOY"), p(1073, 655, 70, 20, bowler)]
+    if overs:
+        pieces.append(p(481, 655, 26, 16, overs))
+    return frame(ts, *pieces)
+
+
+WI_VIDEO = [wi_frame(t, s, o, b) for t, s, o, b in [
+    (16, "0-1", "0.", "1-0 (0.1)"), (49, "0-1", "0.1", "1-0 (0.1)"), (147, "0-1", "0.2", "1-0 (0.2)"),
+    (244, "0-1", "0.5", "1-0 (0.5)"), (342, "0-1", "1", "0-0 (0.1)"), (440, "8-1", "14", "0-8 (0.4)"),
+    (505, "11-1", "15", "0-11 (0.5)"), (603, "17-2", "2.1", "1-0 (1)"), (799, "23-2", "2.3", "2-6 (1.3)"),
+    (994, "28-2", "3.", "0-1 (0.1)"), (1060, "30-2", "3.2", "0-3 (0.2)"), (1190, "40-2", "3.5", "0-13 (0.5)"),
+    (1255, "40-2", None, "0-17 (1)"), (1288, "40-2", "4", "0-17 (1)")]]
+# The bowler panel is seen once more often than the team score
+WI_VIDEO.append(frame(1300, p(1073, 655, 70, 20, "0-17 (1)")))
+
+
+def test_team_score_beats_a_bowler_panel_seen_as_often():
+    layout = locate(WI_VIDEO, (1334, 740)).layouts[0]
+    assert 470 <= layout.score_box[0] <= 480          # the team score, not x=1073
+    assert layout.score_format == "runs_first"
+
+
+def test_overs_stacked_above_the_score():
+    layout = locate(WI_VIDEO, (1334, 740)).layouts[0]
+    assert not layout.overs_in_score_box and layout.overs_box is not None
+    sx, sy, sw, sh = layout.score_box
+    ox, oy, ow, oh = layout.overs_box
+    assert ow > 0 and oh > 0
+    assert oy + oh <= sy                                # overs box ends where the score starts
+    widest = max(pc.box[0] + pc.box[2] for f in WI_VIDEO for pc in f.pieces if pc.box[0] == 480)
+    assert sx + sw >= widest                            # score box not cut in half ("40-2")
+
+
+def pak_frame(ts, score, overs_pieces):
+    """PAK vs ENG: 'PAK 14-0 | P | 2.4 /20 ...', the overs read in pieces."""
+    return frame(ts, p(98, 685, 62, 32, "PAK"), p(196, 685, 60, 32, score),
+                 p(277, 690, 20, 22, "P"), *overs_pieces,
+                 p(1106, 683, 142, 33, "Willey 0-1 (0.2)"))
+
+
+PAK_VIDEO = [pak_frame(t, s, o) for t, s, o in [
+    (17, "0-0", [p(312, 687, 34, 24, "0.1"), p(356, 687, 34, 24, "20")]),
+    (50, "1-0", [p(310, 687, 38, 24, "0.2"), p(358, 687, 32, 24, "20")]),
+    (117, "1-0", [p(358, 687, 32, 24, "20")]),                    # overs missed: only "/20"
+    (316, "3-0", [p(312, 687, 76, 26, "1.1 /20")]),
+    (449, "3-0", [p(312, 687, 78, 26, "1.4 /20")]),
+    (582, "11-0", [p(352, 687, 34, 24, "20")]),                   # overs missed again
+    (649, "13-0", [p(310, 687, 36, 24, "22"), p(358, 687, 32, 24, "20")]),   # dot lost
+    (716, "14-0", [p(310, 687, 38, 24, "24"), p(358, 687, 32, 24, "20")]),
+    (982, "26-0", [p(312, 687, 34, 26, "3.2"), p(358, 687, 32, 24, "20")]),
+    (1215, "35-0", [p(312, 687, 78, 26, "4.1 /20")])]]
+
+
+def test_overs_beside_score_with_total_and_lost_dots():
+    layout = locate(PAK_VIDEO, (1324, 738)).layouts[0]
+    assert 180 <= layout.score_box[0] <= 196
+    ox, _, ow, _ = layout.overs_box
+    # The overs box sits on the overs (x 310-350), not on the "/20" (x 352+)
+    # that was linked in the frames where the overs were missed
+    assert 297 <= ox <= 312 and ox + ow <= 360
+
+
+def test_a_far_away_number_is_not_taken_as_overs():
+    # "NEED 19" far to the right is not the overs (more than 4 text heights away)
+    frames = [frame(t, p(100, 650, 80, 30, s), p(500, 650, 30, 30, "19"))
+              for t, s in ((0, "145-3"), (30, "149-3"), (60, "153-3"))]
+    assert locate(frames, FRAME).layouts[0].overs_box is None
+
+
 def test_too_few_sightings_is_not_enough():
     frames = [frame(0, p(100, 650, 80, 30, "145-3")), frame(10, p(100, 650, 80, 30, "149-3")),
               frame(20), frame(30)]

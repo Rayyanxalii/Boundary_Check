@@ -20,6 +20,14 @@ _BRACKETS = str.maketrans("", "", "()[]")
 _WHITESPACE = re.compile(r"\s+")
 _OVERS = re.compile(r"(\d{1,2})\.(\d)")
 _BARE_OVERS = re.compile(r"\d{1,2}")
+# Some scoreboards add the total: "2.4 /20" (2.4 of 20 overs), "1 /20" after a
+# completed over, or "2.4 20" when OCR loses the slash. Only the first part
+# counts. Without the slash, it is only stripped after a decimal number, so a
+# plain "20" is never cut.
+_TOTAL_WITH_SLASH = re.compile(r"^(.*?)\s*/\s*\d{0,3}\s*$")   # also a lone "/" sliver
+_TOTAL_NO_SLASH = re.compile(r"^(.*?\d\.\d)\s+\d{2,3}\s*$")
+# OCR often loses the small decimal point: "24" for 2.4, "105" for 10.5.
+_DOT_LOST = re.compile(r"(\d{1,2})([0-5])")
 
 
 @dataclass(frozen=True)
@@ -94,18 +102,38 @@ def parse_overs(text: str | None, previous: Overs | None = None) -> Overs | None
     """
     if not text:
         return None
-    cleaned = clean_text(text)
+    total = _TOTAL_WITH_SLASH.match(text) or _TOTAL_NO_SLASH.match(text)
+    cleaned = clean_text(total.group(1) if total else text)
 
     match = _OVERS.fullmatch(cleaned)
     if match:
         over, ball = int(match.group(1)), int(match.group(2))
         return Overs(over, ball) if ball <= 5 else None
 
-    if _BARE_OVERS.fullmatch(cleaned):
+    # "02" is never 2 overs (no leading zeros): it is 0.2 with the dot lost.
+    if _BARE_OVERS.fullmatch(cleaned) and not (len(cleaned) == 2 and cleaned[0] == "0"):
         over = int(cleaned)
         if previous is None or previous in (Overs(over - 1, 5), Overs(over, 0)):
             return Overs(over, 0)
-    return None
+
+    return _dot_lost(cleaned, previous)
+
+
+def _dot_lost(cleaned: str, previous: Overs | None) -> Overs | None:
+    """'24' read where the screen shows 2.4 (OCR dropped the decimal point).
+
+    Accepted only when believable, like a bare number: the same ball as the
+    last trusted value or the very next one (2.3 or 2.4 before '24'). With no
+    previous value, only a leading zero is accepted ('02' can only be 0.2:
+    overs are never written '02').
+    """
+    match = _DOT_LOST.fullmatch(cleaned)
+    if not match:
+        return None
+    candidate = Overs(int(match.group(1)), int(match.group(2)))
+    if previous is None:
+        return candidate if cleaned.startswith("0") else None
+    return candidate if candidate.balls - previous.balls in (0, 1) else None
 
 
 def parse_scorebar(text: str | None, score_format: str = "runs_first", separators: str = "-/",

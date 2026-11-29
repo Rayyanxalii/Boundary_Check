@@ -28,8 +28,14 @@ INNINGS_RESET_MAX_RUNS = 20
 class Verdict(Enum):
     ACCEPT = "accept"
     ACCEPT_GAP = "accept_gap"    # accepted, but balls may have been missed
+    # Accepted, and the one ball in between was certainly bowled but never
+    # read (the end of an over): the change is flagged "inferred_ball".
+    ACCEPT_INFERRED = "accept_inferred"
     NEW_INNINGS = "new_innings"  # reset the baseline, emit no event
     REJECT = "reject"            # treat as an OCR error, keep the old value
+
+# Flag set on a Change for each verdict that accepts with a remark
+_VERDICT_FLAGS = {Verdict.ACCEPT_GAP: ("gap",), Verdict.ACCEPT_INFERRED: ("inferred_ball",)}
 
 
 # validate(before, after, long_gap, context) -> Verdict
@@ -143,7 +149,7 @@ class Stabilizer(Generic[T]):
             after=self._candidate,
             innings=self.innings,
             confidence=mean(self._confidences),
-            flags=("gap",) if verdict is Verdict.ACCEPT_GAP else (),
+            flags=_VERDICT_FLAGS.get(verdict, ()),
             # Read before _accept() overwrites it with the new value's time.
             before_last_seen=self.last_accept_ts,
         )
@@ -208,8 +214,16 @@ def overs_validator() -> Validator:
                 return Verdict.NEW_INNINGS
             return Verdict.REJECT
         # Normal step is exactly one legal ball (x.5 -> x+1.0 is also +1 ball).
-        if after.balls - before.balls == 1:
+        step = after.balls - before.balls
+        if step == 1:
             return Verdict.ACCEPT
+        # x.5 -> (x+1).1: the end-of-over ball in between was not read. Some
+        # scoreboards show a completed over as a lone digit ("2"), which OCR
+        # often cannot find (the WI vs IND test video). That ball was
+        # certainly bowled, so the step is believable; the ball is added as
+        # "inferred" (see align.ticks_from_change).
+        if step == 2 and before.ball == 5 and after.ball == 1:
+            return Verdict.ACCEPT_INFERRED
         return Verdict.ACCEPT_GAP if long_gap else Verdict.REJECT
 
     return validate

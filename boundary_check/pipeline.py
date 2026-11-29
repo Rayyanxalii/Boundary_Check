@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .align import BallRow, BallTick, align, tick_from_change
+from .align import BallRow, BallTick, align, ticks_from_change
 from .classify import ScoreEvent, classify_change
 from .config import Box, Broadcaster, Settings
 from .locate import Layout
@@ -216,7 +216,7 @@ def detect(video: Path, scoreboard: Broadcaster | Sequence[BoxLayout], settings:
         if overs_stab is not None:
             change = overs_stab.update(ts, reading.overs, reading.overs_conf, context=latest_score)
             if change is not None:
-                ticks.append(tick_from_change(change))
+                ticks.extend(ticks_from_change(change, settings.sample_every_seconds))
             if initial_over is None:
                 initial_over = overs_stab.stable_value
 

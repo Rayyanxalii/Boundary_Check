@@ -100,6 +100,32 @@ def test_over_starting_on_bare_19_gives_four_sixes_on_the_right_balls():
         ("19.1", SIX, False), ("19.2", SIX, False), ("19.3", SIX, False), ("19.4", SIX, False)]
 
 
+def test_inferred_end_of_over_ball_gets_its_own_row():
+    from boundary_check.align import ticks_from_change
+    from boundary_check.stabilizer import Change
+
+    # 1.5 last seen at 100 s; the over's last ball (a SIX, score shown at
+    # 101 s) never had its "2" read; 2.1 was read at 160 s.
+    change = Change(ts=160, before=Overs(1, 5), after=Overs(2, 1), innings=1,
+                    confidence=0.9, flags=("inferred_ball",), before_last_seen=100)
+    ticks = ticks_from_change(change)
+    assert [(str(t.over), t.ts, t.flags) for t in ticks] == [
+        ("2.0", 101, ("inferred_ball",)), ("2.1", 160, ())]
+
+    rows = align([event(101, (11, 1), (17, 1))], ticks, TOLERANCE)
+    assert [(r.over, r.label, r.is_extra_delivery, r.flags) for r in rows] == [
+        ("2.0", SIX, False, ["inferred_ball"]), ("2.1", NO_BOUNDARY, False, [])]
+
+
+def test_normal_change_still_gives_one_tick():
+    from boundary_check.align import ticks_from_change
+    from boundary_check.stabilizer import Change
+
+    change = Change(ts=50, before=Overs(1, 4), after=Overs(1, 5), innings=1, confidence=0.9,
+                    before_last_seen=48)
+    assert [str(t.over) for t in ticks_from_change(change)] == ["1.5"]
+
+
 def test_no_overs_box_gives_one_row_per_event():
     events = [event(100, (140, 3), (146, 3)), event(50, (139, 3), (140, 3))]
     rows = align(events, None, TOLERANCE)

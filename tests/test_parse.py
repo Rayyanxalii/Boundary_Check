@@ -43,6 +43,33 @@ def test_parse_overs(text, expected):
     assert parse_overs(text) == expected
 
 
+@pytest.mark.parametrize("text, previous, expected", [
+    # The total overs shown after the score: PAK vs ENG test video
+    ("2.4 /20", None, Overs(2, 4)),
+    ("2.4/20", None, Overs(2, 4)),
+    ("1 /20", Overs(0, 5), Overs(1, 0)),      # completed over: bare 1 + /20
+    ("2.4 20", None, Overs(2, 4)),            # slash lost
+    ("1.4 /", None, Overs(1, 4)),             # box caught only a sliver of "/20"
+    ("/20", None, None),
+    ("20", Overs(19, 5), Overs(20, 0)),       # a plain 20 is never cut
+    # Decimal point lost: accepted only as the same or the next ball
+    ("24", Overs(2, 3), Overs(2, 4)),
+    ("24", Overs(2, 4), Overs(2, 4)),
+    ("24", Overs(2, 1), None),                # 3 balls on: not believable
+    ("15", Overs(1, 4), Overs(1, 5)),
+    ("15", Overs(14, 5), Overs(15, 0)),       # same digits, other context: 15.0
+    ("10", Overs(0, 5), Overs(1, 0)),
+    ("105", Overs(10, 4), Overs(10, 5)),
+    ("02", None, Overs(0, 2)),                # leading zero: can only be 0.2
+    # No previous value: the start-of-video rule for a bare number applies
+    # (24.0). If the screen really showed 2.4, self-correction fixes it.
+    ("24", None, Overs(24, 0)),
+    ("27", Overs(2, 6 - 1), None),            # ball 7 does not exist
+])
+def test_overs_as_ocr_actually_reads_them(text, previous, expected):
+    assert parse_overs(text, previous=previous) == expected
+
+
 def test_bare_overs_accepted_at_start_or_right_after_x_5():
     assert parse_overs("17", previous=None) == Overs(17, 0)
     assert parse_overs("17", previous=Overs(16, 5)) == Overs(17, 0)

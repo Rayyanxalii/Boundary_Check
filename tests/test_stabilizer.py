@@ -190,6 +190,24 @@ def test_overs_skip_rejected_after_short_gap_and_flagged_after_long_gap():
     assert len(changes) == 1 and changes[0].flags == ("gap",)
 
 
+def test_unread_end_of_over_is_accepted_and_flagged():
+    # WI vs IND: "1.5", then the lone digit "2" is never read (None), then "2.1"
+    stab = overs_stab()
+    feed(stab, [(0, Overs(1, 5)), (1, Overs(1, 5)), (2, Overs(1, 5))])
+    feed(stab, [(t, None) for t in range(3, 60)])
+    changes = feed(stab, [(60, Overs(2, 1)), (61, Overs(2, 1))])
+    assert len(changes) == 1
+    assert changes[0].flags == ("inferred_ball",)
+    assert (changes[0].before, changes[0].after) == (Overs(1, 5), Overs(2, 1))
+    assert changes[0].before_last_seen == 2
+
+
+def test_two_ball_jump_inside_an_over_is_still_rejected():
+    stab = overs_stab()
+    feed(stab, [(0, Overs(1, 2)), (1, Overs(1, 2))])
+    assert feed(stab, [(20, Overs(1, 4)), (21, Overs(1, 4))]) == []
+
+
 def test_overs_decrease_rejected_but_new_innings_accepted():
     stab = overs_stab()
     feed(stab, [(0, Overs(16, 4)), (1, Overs(16, 4))])
