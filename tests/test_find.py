@@ -129,11 +129,27 @@ def test_second_strip_is_searched_only_if_the_first_finds_nothing(video):
             if self.detect_calls <= 10:
                 return []
             return [((40, 20, 160, 40), f"{100 + self.detect_calls}-2 {self.detect_calls}.1", 0.9)]
+    # The top strip is only searched when the config asks for it
+    two_strips = Settings(threshold="none", find_frames=10, search_bands=((0.7, 1.0), (0.0, 0.3)))
     engine = TopOnly()
-    found = find_scoreboard(video, engine, SETTINGS, progress=lambda *_: None)
+    found = find_scoreboard(video, engine, two_strips, progress=lambda *_: None)
     assert engine.detect_calls == 20                 # 10 frames x 2 strips
     assert found.band == (0.0, 0.3)
     assert found.located.layouts[0].score_box[1] < H * 0.3
+
+
+def test_default_searches_only_the_bottom_strip(video):
+    class Blind:
+        def __init__(self):
+            self.detect_calls = 0
+
+        def detect(self, strip):
+            self.detect_calls += 1
+            return []
+    engine = Blind()
+    found = find_scoreboard(video, engine, SETTINGS, progress=lambda *_: None)
+    assert engine.detect_calls == 10                 # 10 frames, bottom strip only
+    assert not found.located.found
 
 
 def test_nothing_found(video):

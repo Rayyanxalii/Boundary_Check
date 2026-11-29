@@ -51,8 +51,8 @@ The run has two passes:
 1. **Find (once per video, about 1.5 min on CPU).** 40 frames spread across
    the whole video; the bottom 30% of each is OCR'd, and the text that looks
    like a score (`137-6`, `3/145`), stays in one place and only goes up is
-   taken as the scoreboard. If nothing is found at the bottom, the top 30% is
-   searched. It prints the boxes and saves `scoreboard_found.png`: **check
+   taken as the scoreboard. Only the bottom is searched, because the
+   scoreboard is always there. It prints the boxes and saves `scoreboard_found.png`: **check
    that the boxes sit on the score**. The result is saved in
    `scoreboard.json`, so running the same video again skips this pass.
 2. **Follow (every second).** One frame per second: crop the found box(es),
@@ -200,6 +200,8 @@ SIXes on 19.1 to 19.4 of the 2nd innings).
 | `ocr_engine` | easyocr | `easyocr` or `tesseract` |
 | `ocr_min_confidence` | 0.40 | EasyOCR text below this confidence is dropped |
 | `upscale` | 3 | how much each crop is enlarged before OCR |
+| `ocr_target_height` | 0 (off) | speed option: enlarge only until the crop is this tall, e.g. 75. On the sample video: 2× faster but misread `137-6` as `137-8` and lost 2 of 4 sixes |
+| `ocr_skip_detection` | false | speed option: read the box directly, without EasyOCR's text search. On the sample video: 4× faster but read 0 of 7 test frames correctly |
 | `threshold` | otsu | `otsu`, `adaptive` or `none` |
 | `min_consistent_readings` | 2 | identical readings needed before a new value is accepted |
 | `max_run_jump` | 7 | a bigger jump in runs is treated as an OCR error... |
@@ -210,7 +212,7 @@ SIXes on 19.1 to 19.4 of the 2nd innings).
 | `ocr_refresh_seconds` | 10 | safety net: OCR runs at least this often anyway (0 = never force) |
 | `ball_match_tolerance_seconds` | 10 | max time between a score change and its overs change |
 | `find_frames` | 40 | automatic finding: frames sampled across the video |
-| `search_bands` | `[[0.7, 1.0], [0.0, 0.3]]` | automatic finding: strips searched in order, as [top, bottom] shares of the frame height |
+| `search_bands` | `[[0.7, 1.0]]` | automatic finding: strips searched, as [top, bottom] shares of the frame height (the bottom 30%; add `[0.0, 0.3]` to also try the top) |
 
 Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`, `overs_box` (or `null`),
 `score_format` (`runs_first` for `145-3`, `wickets_first` for `3/145`) and
@@ -223,7 +225,7 @@ Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`,
 2. **+5 is ambiguous** (5 wides, or a four off a no-ball), so it is labelled
    NO BOUNDARY and flagged `ambiguous_5`. A four off a no-ball is missed.
 3. **Automatic finding needs a score written as `runs-wickets` or
-   `wickets/runs`** in the searched strips (bottom 30%, then top 30%). A
+   `wickets/runs`** in the bottom 30% of the frame (`search_bands`). A
    design that splits runs and wickets into separate graphics, or puts the
    score elsewhere, is not found: calibrate it by hand. Up to 3 layouts of one
    scorebar are found. So far it is tested on one design (the sample video);

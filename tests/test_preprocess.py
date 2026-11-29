@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from boundary_check.preprocess import PAD_PX, preprocess
+from boundary_check.preprocess import PAD_PX, enlarge_factor, preprocess
 
 
 TEXT_ROWS, TEXT_COLS = slice(9, 11), slice(10, 30)
@@ -42,6 +42,30 @@ def test_output_is_upscaled_padded_and_binary():
     out = preprocess(bar(20, 230, h=20, w=40), upscale=3, threshold="otsu")
     assert out.shape == (20 * 3 + 2 * PAD_PX, 40 * 3 + 2 * PAD_PX)
     assert set(np.unique(out)) <= {0, 255}
+
+
+@pytest.mark.parametrize("crop_height, expected", [
+    (25, 3.0),       # a small hand-drawn box: still the full x3
+    (35, 75 / 35),   # a bigger auto-found box: only about x2.1
+    (50, 1.5),
+    (100, 1.0),      # already taller than the target: never shrunk
+])
+def test_enlarge_factor_with_target_height(crop_height, expected):
+    assert enlarge_factor(crop_height, upscale=3, target_height=75) == pytest.approx(expected)
+
+
+def test_enlarge_factor_without_target_height_is_always_upscale():
+    assert enlarge_factor(35, upscale=3, target_height=0) == 3.0
+
+
+def test_target_height_makes_big_crops_smaller():
+    big = bar(20, 230, h=40, w=100)
+    out_fixed = preprocess(big, upscale=3)
+    out_target = preprocess(big, upscale=3, target_height=75)
+    assert out_fixed.shape[0] == 40 * 3 + 2 * PAD_PX
+    assert out_target.shape[0] == 75 + 2 * PAD_PX
+    # The stroke is still there, dark on a white background
+    assert (out_target == 0).any() and out_target[PAD_PX + 1, PAD_PX + 1] == 255
 
 
 @pytest.mark.parametrize("mode", ["adaptive", "none"])

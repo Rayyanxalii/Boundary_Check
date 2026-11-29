@@ -3,6 +3,9 @@ default:
   ocr_engine: easyocr              # easyocr | tesseract
   ocr_min_confidence: 0.40         # EasyOCR only; drop lower-confidence text
   upscale: 3                       # enlarge crop before OCR
+  # Speed options, off: on the sample video they were 2-4x faster but misread the score
+  ocr_target_height: 0             # e.g. 75: enlarge only until the crop is this tall (0 = always x upscale)
+  ocr_skip_detection: false        # true: read the box directly without EasyOCR's text search
   threshold: otsu                  # otsu | adaptive | none
   min_consistent_readings: 2       # stabiliser: N identical readings in a row
   max_run_jump: 7                  # larger jumps are rejected as OCR errors...
@@ -13,7 +16,7 @@ default:
   ocr_refresh_seconds: 10          # ...or if OCR has not run for this long (0 = never force)
   ball_match_tolerance_seconds: 10 # max gap between score change and over tick
   find_frames: 40                  # automatic finding: frames sampled across the video
-  search_bands: [[0.7, 1.0], [0.0, 0.3]]   # strips searched in order (top, bottom as share of height)
+  search_bands: [[0.7, 1.0]]       # strips searched, as [top, bottom] share of height: the bottom 30%
 
 broadcasters:
   example_broadcaster:             # rename to e.g. psl_2025, ptv_sports, sky

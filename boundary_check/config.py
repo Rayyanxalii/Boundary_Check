@@ -39,6 +39,14 @@ class Settings:
     ocr_engine: str = "easyocr"
     ocr_min_confidence: float = 0.40
     upscale: int = 3
+    # Speed options, OFF by default: on the sample video both made reading
+    # much faster but much less accurate (see CODEBASE.md, "Speed experiments").
+    # ocr_target_height: enlarge a crop only until its text is this many pixels
+    # tall (never more than `upscale`); 0 = always enlarge by `upscale`.
+    ocr_target_height: int = 0
+    # ocr_skip_detection: skip EasyOCR's "where is the text?" step and read the
+    # whole box as one line.
+    ocr_skip_detection: bool = False
     threshold: str = "otsu"
     min_consistent_readings: int = 2
     max_run_jump: int = 7
@@ -56,10 +64,11 @@ class Settings:
     ball_match_tolerance_seconds: float = 10
     # Automatic scoreboard finding (when no --broadcaster is given): how many
     # frames to sample, and which horizontal strips to search, in order, as
-    # [top, bottom] fractions of the frame height. The second strip is only
-    # searched if nothing is found in the first.
+    # [top, bottom] fractions of the frame height. The scoreboards in this
+    # project are always at the bottom, so only the bottom 30% is searched;
+    # add e.g. [0.0, 0.3] to also try the top if nothing is found there.
     find_frames: int = 40
-    search_bands: tuple = ((0.7, 1.0), (0.0, 0.3))
+    search_bands: tuple = ((0.7, 1.0),)
 
 
 @dataclass(frozen=True)
@@ -217,6 +226,9 @@ def _parse_settings(raw: Any) -> Settings:
     _require(_is_number(s.ocr_min_confidence) and 0 <= s.ocr_min_confidence <= 1,
              "default.ocr_min_confidence must be between 0 and 1")
     _require(_is_int(s.upscale) and s.upscale >= 1, "default.upscale must be an integer >= 1")
+    _require(_is_int(s.ocr_target_height) and s.ocr_target_height >= 0,
+             "default.ocr_target_height must be a whole number >= 0 (0 = off)")
+    _require(isinstance(s.ocr_skip_detection, bool), "default.ocr_skip_detection must be true or false")
     _require(_is_int(s.min_consistent_readings) and s.min_consistent_readings >= 1,
              "default.min_consistent_readings must be an integer >= 1")
     _require(_is_int(s.max_run_jump) and s.max_run_jump >= 1,

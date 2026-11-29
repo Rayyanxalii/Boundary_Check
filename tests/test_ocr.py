@@ -99,6 +99,48 @@ def test_shape_change_always_runs_ocr():
     assert engine.calls == 2
 
 
+class FakeReader:
+    """Stands in for easyocr.Reader: records which method was called."""
+
+    def __init__(self):
+        self.called = []
+
+    def _result(self, name):
+        self.called.append(name)
+        # Two pieces, given right-to-left, one below the confidence limit
+        return [([[60, 0], [90, 0], [90, 20], [60, 20]], "19.2", 0.9),
+                ([[0, 0], [50, 0], [50, 20], [0, 20]], "149-6", 0.8),
+                ([[95, 0], [99, 0], [99, 20], [95, 20]], "1", 0.1)]
+
+    def readtext(self, img, **kwargs):
+        return self._result("readtext")
+
+    def recognize(self, img, **kwargs):
+        return self._result("recognize")
+
+
+def easyocr_engine(skip_detection):
+    # Built without __init__, so no EasyOCR models are loaded in tests.
+    engine = EasyOcrEngine.__new__(EasyOcrEngine)
+    engine._min_confidence = 0.4
+    engine._skip_detection = skip_detection
+    engine._reader = FakeReader()
+    return engine
+
+
+def test_skip_detection_reads_the_box_directly():
+    engine = easyocr_engine(skip_detection=True)
+    text, conf = engine.read(np.zeros((20, 100), np.uint8))
+    assert engine._reader.called == ["recognize"]
+    assert text == "149-6 19.2" and conf == pytest.approx(0.85)
+
+
+def test_without_skip_detection_text_is_searched_first():
+    engine = easyocr_engine(skip_detection=False)
+    assert engine.read(np.zeros((20, 100), np.uint8))[0] == "149-6 19.2"
+    assert engine._reader.called == ["readtext"]
+
+
 def test_easyocr_missing_gives_a_clear_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "easyocr", None)   # makes `import easyocr` fail
     with pytest.raises(OcrError, match="pip install easyocr"):

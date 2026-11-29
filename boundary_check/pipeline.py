@@ -87,7 +87,8 @@ class ScoreboardReader:
                  crops_dir: Path | None = None) -> None:
         if not layouts:
             raise ValueError("No scoreboard layout to read")
-        prep = partial(preprocess, upscale=settings.upscale, threshold=settings.threshold)
+        prep = partial(preprocess, upscale=settings.upscale, threshold=settings.threshold,
+                       target_height=settings.ocr_target_height)
         cache = partial(CachedOcr, engine, prep, change_percent=settings.crop_change_percent,
                         pixel_change=settings.crop_pixel_change,
                         refresh_seconds=settings.ocr_refresh_seconds)

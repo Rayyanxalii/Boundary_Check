@@ -40,7 +40,7 @@ class TextDetector(Protocol):
 
 
 class EasyOcrEngine:
-    def __init__(self, min_confidence: float = 0.4) -> None:
+    def __init__(self, min_confidence: float = 0.4, skip_detection: bool = False) -> None:
         # On a CPU, PyTorch warns about pinned memory (no GPU to pin for) and a
         # deprecated function inside EasyOCR's model. Neither is something this
         # project can act on, and in PowerShell they look like errors, so hide
@@ -54,11 +54,18 @@ class EasyOcrEngine:
             raise OcrError("EasyOCR is not installed. Install it with:\n"
                            "  .\\.venv\\Scripts\\python.exe -m pip install easyocr") from exc
         self._min_confidence = min_confidence
+        self._skip_detection = skip_detection
         # Loading the models takes seconds, so this is done once per run.
         self._reader = easyocr.Reader(["en"], gpu=torch.cuda.is_available(), verbose=False)
 
     def read(self, img: np.ndarray) -> tuple[str, float]:
-        results = self._reader.readtext(img, allowlist=ALLOWLIST, detail=1, paragraph=False)
+        if self._skip_detection:
+            # readtext() first searches the image for text (the slow part),
+            # then reads what it found. The box we pass already IS the text,
+            # so recognize() reads the whole image as one line directly.
+            results = self._reader.recognize(img, allowlist=ALLOWLIST, detail=1, paragraph=False)
+        else:
+            results = self._reader.readtext(img, allowlist=ALLOWLIST, detail=1, paragraph=False)
         kept = [(box, text, conf) for box, text, conf in results if conf >= self._min_confidence]
         if not kept:
             return "", 0.0
@@ -110,7 +117,7 @@ class TesseractEngine:
 
 def make_engine(settings: Settings) -> OcrEngine:
     if settings.ocr_engine == "easyocr":
-        return EasyOcrEngine(settings.ocr_min_confidence)
+        return EasyOcrEngine(settings.ocr_min_confidence, settings.ocr_skip_detection)
     if settings.ocr_engine == "tesseract":
         return TesseractEngine()
     raise OcrError(f"Unknown OCR engine: {settings.ocr_engine!r}")

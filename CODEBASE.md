@@ -502,7 +502,9 @@ neighbour clipping.
   small text badly. It runs `detect()` and maps the boxes back to full-frame
   pixels.
 - `find_scoreboard()`: OCRs the strip of every sampled frame, calls
-  `locate()`, and tries the next strip (the top 30%) only if nothing was found.
+  `locate()`, and tries the next strip in `search_bands` only if nothing was
+  found. The default is the bottom 30% only, since the project's scoreboards
+  are always at the bottom (the top strip used to be a backup).
 - `save_found()` / `load_found()`: `scoreboard.json` in the output folder,
   with the video's path, size and modification time. A later run on the same,
   unchanged file reuses it (`--find-again` forces a new search). Anything
@@ -634,7 +636,48 @@ plus timing checks in `tests/test_pipeline.py`.
 
 ---
 
-**Tests: 171 in total**, all passing, and none of them needs EasyOCR.
+## Speed experiments (options kept, switched off)
+
+**Why:** automatic mode reads more slowly than hand-drawn boxes, because the
+found box holds score and overs together and every OCR call on it costs more.
+Two ideas were built and measured on the sample video, reusing the found
+scoreboard so only the reading pass was timed:
+
+| Setting | Reading time | Score / overs read (of 173 s) | Result |
+| --- | --- | --- | --- |
+| A: default (x3, EasyOCR text search) | 187 s | 114 / 112 | 4/4 sixes |
+| B: `ocr_target_height: 75` | 95 s | 108 / 94 | 2/4 sixes (`137-6` read as `137-8`) |
+| C: `ocr_skip_detection: true` | 49 s | 53 / 4 | 0 sixes |
+| B and C together | 53 s | 21 / 8 | nothing detected |
+
+(The same default setting took 86 s on another day: timings on the laptop
+vary a lot between runs, but the accuracy differences are clear.)
+
+**What the options do:**
+- `ocr_target_height` (`preprocess.enlarge_factor()`): enlarge a crop only
+  until it is that tall, never more than `upscale`. Less enlarging means fewer
+  pixels for OCR, but on this video the slightly smaller digits were misread.
+- `ocr_skip_detection` (`EasyOcrEngine.read()`): call EasyOCR's `recognize()`
+  on the whole box instead of `readtext()`, which first searches for text.
+  **Why it fails here:** the found box mixes dark-on-white (the score panel)
+  and white-on-blue (the overs) text. `readtext()` finds and reads each piece
+  separately; read as one line, the half-inverted image is unreadable. Two
+  fixes were tried on 7 known frames: the grey image without black-and-white
+  conversion (read nothing), and making text dark by contrast with its local
+  background (misread, e.g. `737-8`). Both got 0/7, against 7/7 for the default.
+
+**Decision:** both stay in the code but are off by default (`0` and `false`),
+so they can be tried on other footage. A design where score and overs sit on
+one background colour might suit them better. Searching only the bottom strip
+(`search_bands: [[0.7, 1.0]]`) was kept: it doesn't affect accuracy.
+
+**Tests:** `enlarge_factor` and the smaller output in `tests/test_preprocess.py`;
+`recognize()` vs `readtext()` with a fake reader in `tests/test_ocr.py`; the
+bottom-only default in `tests/test_find.py`.
+
+---
+
+**Tests: 180 in total**, all passing, and none of them needs EasyOCR.
 
 ---
 
