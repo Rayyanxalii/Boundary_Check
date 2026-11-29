@@ -22,6 +22,7 @@ class BallTick:
     innings: int
     over: Overs
     flags: tuple[str, ...] = ()
+    before_last_seen: float | None = None   # last time the previous overs value was on screen
 
 
 @dataclass
@@ -30,6 +31,8 @@ class BallRow:
     innings: int
     over: str
     is_extra_delivery: bool
+    # When the scoreboard first SHOWED this ball's result. The ball itself
+    # happened before this, sometimes well before (e.g. during a replay).
     timestamp_sec: float
     score_before: str | None
     score_after: str | None
@@ -39,28 +42,37 @@ class BallRow:
     confidence: float
     flags: list[str] = field(default_factory=list)
     notes: str = ""
+    # Best guess of when the ball happened: the last moment the scoreboard
+    # still showed the old score/overs. Always within the window below.
+    estimated_ball_sec: float = 0.0
+    # The ball happened after this (when the previous ball's result appeared)
+    # and before timestamp_sec.
+    window_start_sec: float = 0.0
+    _old_last_seen: float | None = field(default=None, repr=False)
 
 
 def tick_from_change(change: Change[Overs]) -> BallTick:
-    return BallTick(ts=change.ts, innings=change.innings, over=change.after, flags=change.flags)
+    return BallTick(ts=change.ts, innings=change.innings, over=change.after, flags=change.flags,
+                    before_last_seen=change.before_last_seen)
 
 
 def align(events: list[ScoreEvent], ticks: list[BallTick] | None,
           tolerance_seconds: float, initial_over: Overs | None = None,
-          initial_innings: int = 1) -> list[BallRow]:
+          initial_innings: int = 1, start_ts: float = 0.0) -> list[BallRow]:
     """Build one row per delivery, sorted by time and numbered from 1.
 
     ticks=None means the broadcaster has no overs box: every score event
     becomes its own row and dot balls cannot be listed.
     `initial_over` is the overs value at the start of the video (in innings
     `initial_innings`), used to name an extra bowled before the first tick.
+    `start_ts` is where reading began; the first ball's window starts there.
     """
     events = sorted(events, key=lambda e: e.ts)
 
     if ticks is None:
-        rows = [_row_from_events([e], over="", ts=e.ts, is_extra=False, tick_flags=())
+        rows = [_row_from_events([e], over="", ts=e.ts, is_extra=False, tick=None)
                 for e in events]
-        return _number(rows)
+        return _number(_add_timing(rows, start_ts))
 
     ticks = sorted(ticks, key=lambda t: t.ts)
     attached: list[list[ScoreEvent]] = [[] for _ in ticks]
@@ -82,15 +94,33 @@ def align(events: list[ScoreEvent], ticks: list[BallTick] | None,
     for tick, tick_events in zip(ticks, attached):
         if tick_events:
             rows.append(_row_from_events(tick_events, over=str(tick.over), ts=tick.ts,
-                                         is_extra=False, tick_flags=tick.flags))
+                                         is_extra=False, tick=tick))
         else:
             rows.append(_dot_ball_row(tick))
     for event in extras:
         over = _over_before(event, ticks, initial_over, initial_innings) + "+"
-        rows.append(_row_from_events([event], over=over, ts=event.ts, is_extra=True, tick_flags=()))
+        rows.append(_row_from_events([event], over=over, ts=event.ts, is_extra=True, tick=None))
 
     rows.sort(key=lambda r: r.timestamp_sec)
-    return _number(rows)
+    return _number(_add_timing(rows, start_ts))
+
+
+def _add_timing(rows: list[BallRow], start_ts: float) -> list[BallRow]:
+    """Fill in window_start_sec and estimated_ball_sec (rows sorted by time).
+
+    The ball happened after the previous ball's result was shown and before
+    its own result was shown. Within that window, the best guess is the last
+    moment the old score/overs were still on screen: the scoreboard updates
+    a few seconds after the ball, and after a big shot the broadcast cuts to
+    a replay that hides the scoreboard.
+    """
+    window_start = start_ts
+    for row in rows:
+        row.window_start_sec = min(window_start, row.timestamp_sec)
+        guess = row._old_last_seen if row._old_last_seen is not None else row.timestamp_sec
+        row.estimated_ball_sec = min(max(guess, row.window_start_sec), row.timestamp_sec)
+        window_start = row.timestamp_sec
+    return rows
 
 
 def _nearest_tick(event: ScoreEvent, ticks: list[BallTick], attached: list[list[ScoreEvent]],
@@ -126,15 +156,21 @@ def _dot_ball_row(tick: BallTick) -> BallRow:
         ball_id=0, innings=tick.innings, over=str(tick.over), is_extra_delivery=False,
         timestamp_sec=tick.ts, score_before=None, score_after=None,
         runs_delta=0, wickets_delta=0, label=NO_BOUNDARY, confidence=1.0,
-        flags=list(tick.flags),
+        flags=list(tick.flags), _old_last_seen=tick.before_last_seen,
     )
 
 
 def _row_from_events(events: list[ScoreEvent], over: str, ts: float, is_extra: bool,
-                     tick_flags: tuple[str, ...]) -> BallRow:
-    flags = list(tick_flags)
+                     tick: BallTick | None) -> BallRow:
+    flags = list(tick.flags) if tick else []
     for event in events:
         flags.extend(event.flags)
+    # The latest sighting of the old state, from the score or the overs:
+    # whichever was seen last gives the tighter guess.
+    sightings = [e.before_last_seen for e in events]
+    if tick is not None:
+        sightings.append(tick.before_last_seen)
+    sightings = [s for s in sightings if s is not None]
     notes = ""
     if len(events) > 1:
         flags.append("merged_events")
@@ -154,6 +190,7 @@ def _row_from_events(events: list[ScoreEvent], over: str, ts: float, is_extra: b
         confidence=mean(e.confidence for e in events),
         flags=list(dict.fromkeys(flags)),  # drop duplicates, keep order
         notes=notes,
+        _old_last_seen=max(sightings) if sightings else None,
     )
 
 

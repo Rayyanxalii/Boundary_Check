@@ -5,6 +5,7 @@ level that stands for a text ("137-6 19" ...). The fake engine can both
 detect text in a strip (for finding) and read a box (for following).
 """
 
+import csv
 import json
 import os
 
@@ -187,9 +188,10 @@ def test_run_finds_the_scoreboard_then_reuses_it(video, tmp_path, monkeypatch, c
     assert main(args) == 0
     assert engine.detect_calls == 10
     assert (out / SCOREBOARD_FILE).is_file() and (out / CHECK_IMAGE).is_file()
-    balls = (out / "balls.csv").read_text(encoding="utf-8").splitlines()[1:]
-    assert [row.split(",")[2] + " " + row.split(",")[10] for row in balls] == [
-        "19.1 SIX", "19.2 SIX", "19.3 SIX", "19.4 SIX"]
+    with (out / "balls.csv").open(newline="", encoding="utf-8") as f:
+        balls = list(csv.DictReader(f))
+    assert [(b["over"], b["label"]) for b in balls] == [
+        ("19.1", "SIX"), ("19.2", "SIX"), ("19.3", "SIX"), ("19.4", "SIX")]
     assert "found automatically" in (out / "summary.txt").read_text(encoding="utf-8")
     saved = json.loads((out / SCOREBOARD_FILE).read_text(encoding="utf-8"))
     assert saved["layouts"][0]["overs_in_score_box"] is True

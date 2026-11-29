@@ -19,6 +19,7 @@ from .timeutil import format_timestamp
 # Field order of balls.json / balls.csv, as in the spec. The commentary module reads these.
 BALL_FIELDS = [
     "ball_id", "innings", "over", "is_extra_delivery", "timestamp_sec", "timestamp",
+    "estimated_ball_sec", "estimated_ball_time", "window_start_sec",
     "score_before", "score_after", "runs_delta", "wickets_delta", "label",
     "confidence", "flags", "notes",
 ]
@@ -41,8 +42,13 @@ def ball_to_dict(row: BallRow) -> dict:
         "innings": row.innings,
         "over": row.over,
         "is_extra_delivery": row.is_extra_delivery,
+        # When the scoreboard first showed the result (the ball was before this)
         "timestamp_sec": round(row.timestamp_sec, 2),
         "timestamp": format_timestamp(row.timestamp_sec),
+        # Best guess of when the ball happened, and the earliest it can have been
+        "estimated_ball_sec": round(row.estimated_ball_sec, 2),
+        "estimated_ball_time": format_timestamp(row.estimated_ball_sec),
+        "window_start_sec": round(row.window_start_sec, 2),
         "score_before": row.score_before,
         "score_after": row.score_after,
         "runs_delta": row.runs_delta,

@@ -6,11 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from .config import ConfigError, load_config
+from .config import DEFAULT_CONFIG_PATH as DEFAULT_CONFIG
 from .timeutil import parse_timestamp
-
-# Relative to the project folder, so the command works from any current directory
-DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "broadcasters.yaml"
 
 EXIT_OK = 0
 EXIT_BAD_INPUT = 1
@@ -52,99 +49,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    try:
-        config = load_config(args.config)
-        broadcaster = config.broadcaster(args.broadcaster) if args.broadcaster else None
-    except ConfigError as exc:
-        print(f"Config error: {exc}", file=sys.stderr)
-        return EXIT_BAD_INPUT
-
-    if not args.video.is_file():
-        print(f"Video not found: {args.video}", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    if args.start is not None and args.end is not None and args.end <= args.start:
-        print("--end must be later than --start", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    if broadcaster is not None and broadcaster.score_box is None:
-        print(f"Broadcaster '{broadcaster.name}' has no score_box yet. "
-              f"Run tools/calibrate_roi.py first.", file=sys.stderr)
-        return EXIT_BAD_INPUT
-
-    # Imported here so --help and input errors stay fast (OpenCV and OCR are heavy).
-    from .ocr import OcrError, make_engine
-    from .output import write_run_outputs
-    from .pipeline import detect
-    from .video import VideoError
+    # The same function the Python API uses, so both behave the same way.
+    from .api import BoundaryCheckError, run_boundary_check
 
     try:
-        engine = make_engine(config.settings)
-    except OcrError as exc:
-        print(f"OCR error: {exc}", file=sys.stderr)
+        out = run_boundary_check(
+            args.video, first_innings=args.first_innings, out_dir=args.out,
+            start=args.start, end=args.end, broadcaster=args.broadcaster, config=args.config,
+            find_again=args.find_again, debug=args.debug, progress=print)
+    except BoundaryCheckError as exc:
+        print(exc, file=sys.stderr)
         return EXIT_BAD_INPUT
 
-    try:
-        if broadcaster is not None:
-            scoreboard = broadcaster
-            source = f"boxes calibrated by hand for broadcaster '{broadcaster.name}'"
-        else:
-            found = _find_or_reuse(args, engine, config.settings)
-            if found is None:
-                return EXIT_BAD_INPUT
-            scoreboard, source = found
-
-        print(f"Reading the scoreboard in {args.video} every second ...")
-        result = detect(args.video, scoreboard, config.settings, engine, args.start, args.end,
-                        crops_dir=args.out / "crops" if args.debug else None,
-                        first_innings=args.first_innings, show_progress=True)
-    except (VideoError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return EXIT_BAD_INPUT
-
-    summary = write_run_outputs(result, args.out, source,
-                                config.settings.sample_every_seconds, args.debug)
-    print(summary)
+    print(out.summary)
     written = "balls.json, balls.csv, events.csv, summary.txt"
     if args.debug:
         written += ", readings.csv and crops/"
     print(f"Wrote {written} to {args.out}")
     return EXIT_OK
-
-
-def _find_or_reuse(args: argparse.Namespace, engine, settings):
-    """Pass 1: find the scoreboard (or reuse what an earlier run found).
-
-    Returns (layouts, description), or None after printing why it failed.
-    """
-    from .find import (CHECK_IMAGE, SCOREBOARD_FILE, describe, find_scoreboard, load_found,
-                       save_found, write_check_image)
-    from .pipeline import layouts_from_found
-
-    if not hasattr(engine, "detect"):
-        print("Finding the scoreboard automatically needs EasyOCR (ocr_engine: easyocr). "
-              "Use it, or calibrate by hand and pass --broadcaster.", file=sys.stderr)
-        return None
-
-    layouts = None if args.find_again else load_found(args.video, args.out)
-    if layouts:
-        print(f"Using the scoreboard found by an earlier run ({args.out / SCOREBOARD_FILE}). "
-              "Add --find-again to search again.")
-    else:
-        found = find_scoreboard(args.video, engine, settings, args.start, args.end)
-        if not found.located.found:
-            print(f"Could not find the scoreboard automatically. {found.located.message}\n"
-                  "Calibrate it by hand with tools/calibrate_roi.py and pass --broadcaster.",
-                  file=sys.stderr)
-            return None
-        layouts = found.located.layouts
-        save_found(found, args.video, args.out)
-
-    print("Scoreboard found:")
-    print(describe(layouts))
-    check = write_check_image(args.video, layouts, args.out)
-    print(f"Check that the boxes sit on the score: {check}")
-    source = (f"found automatically, {len(layouts)} layout(s) "
-              f"(see {CHECK_IMAGE} and {SCOREBOARD_FILE})")
-    return layouts_from_found(layouts), source
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:

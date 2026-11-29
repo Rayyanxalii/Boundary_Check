@@ -18,6 +18,10 @@ import yaml
 # (x, y, w, h) in pixels
 Box = tuple[int, int, int, int]
 
+# The project's own config file, found from this file's location so it works
+# from any current directory.
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "broadcasters.yaml"
+
 OCR_ENGINES = ("easyocr", "tesseract")
 THRESHOLD_MODES = ("otsu", "adaptive", "none")
 SCORE_FORMATS = ("runs_first", "wickets_first")

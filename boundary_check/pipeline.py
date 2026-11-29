@@ -220,7 +220,8 @@ def detect(video: Path, scoreboard: Broadcaster | Sequence[BoxLayout], settings:
                 initial_over = overs_stab.stable_value
 
     balls = align(events, ticks if overs_stab else None, settings.ball_match_tolerance_seconds,
-                  initial_over, first_innings)
+                  initial_over, first_innings,
+                  start_ts=readings[0].ts if readings else (start_sec or 0.0))
     return RunResult(
         video=info,
         readings=readings,

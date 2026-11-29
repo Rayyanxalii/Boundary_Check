@@ -242,11 +242,17 @@ def test_output_files(four_sixes_video, tmp_path):
 
     records = json.loads((tmp_path / "balls.json").read_text(encoding="utf-8"))
     assert list(records[0].keys()) == BALL_FIELDS
+    # 137-6 is on screen until 9 s, hidden (replay) 10-15 s, 143-6 from 15 s:
+    # shown at 15 s, best guess 9 s, and it can't be before the start (0 s).
     assert records[0] | {"confidence": None} == {
         "ball_id": 1, "innings": 2, "over": "19.1", "is_extra_delivery": False,
-        "timestamp_sec": 15.0, "timestamp": "00:00:15", "score_before": "137-6",
-        "score_after": "143-6", "runs_delta": 6, "wickets_delta": 0, "label": "SIX",
-        "confidence": None, "flags": [], "notes": ""}
+        "timestamp_sec": 15.0, "timestamp": "00:00:15",
+        "estimated_ball_sec": 9.0, "estimated_ball_time": "00:00:09", "window_start_sec": 0.0,
+        "score_before": "137-6", "score_after": "143-6", "runs_delta": 6, "wickets_delta": 0,
+        "label": "SIX", "confidence": None, "flags": [], "notes": ""}
+    # Each later ball's window starts when the previous result appeared
+    assert [r["window_start_sec"] for r in records] == [0.0, 15.0, 25.0, 40.0]
+    assert [r["estimated_ball_sec"] for r in records] == [9.0, 24.0, 34.0, 49.0]
 
     with (tmp_path / "balls.csv").open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))

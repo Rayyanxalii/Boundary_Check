@@ -26,6 +26,7 @@ class ScoreEvent:
     label: str
     confidence: float
     flags: tuple[str, ...] = ()
+    before_last_seen: float | None = None   # last time the old score was on screen
 
 
 def classify_delta(runs_delta: int, wickets_delta: int) -> tuple[str, tuple[str, ...]]:
@@ -65,4 +66,5 @@ def classify_change(change: Change[Score]) -> ScoreEvent:
         label=label,
         confidence=change.confidence,
         flags=change.flags + delta_flags,
+        before_last_seen=change.before_last_seen,
     )

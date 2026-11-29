@@ -25,6 +25,8 @@ Status: ✅ built and checked · ⏳ waiting on input
 | Ground truth + evaluation | `tools/commentary_to_truth.py`, `evaluate.py` | ✅ milestone 7 (macro F1 1.000 on the sample video) |
 | User guide | `README.md` | ✅ milestone 8 |
 | **Automatic scoreboard finding** (no calibration) | `locate.py`, `find.py`, `pipeline.py` (layouts) | ✅ steps 1–2: `run` finds the scoreboard when `--broadcaster` is left out (4/4 sixes on the sample video). ⏳ step 3 needs clips from other tournaments |
+| **Python API** for the commentary module | `api.py`, `__init__.py` | ✅ `detect_boundaries(video)` returns one dict per ball; the CLI uses the same code |
+| **Ball timing** (when the ball happened) | `stabilizer.py`, `align.py`, `output.py` | ✅ `estimated_ball_sec` + `window_start_sec`; 1–4 s from the real shot on the sample video |
 
 Results on the sample video are in `README.md` under "Tested on", and the
 files are in `outputs/4ball_auto/` (`balls.json`, `balls.csv`, `eval.txt`,
@@ -557,7 +559,82 @@ self-correction in `tests/test_stabilizer.py`.
 
 ---
 
-**Tests: 160 in total**, all passing, and none of them needs EasyOCR.
+## Python API (`api.py`)
+
+**What:** the commentary module can call the boundary check as a function
+instead of running the command line and reading files:
+
+```python
+from boundary_check import detect_boundaries
+balls = detect_boundaries("match.mp4", first_innings=2)   # list of dicts, one per ball
+```
+
+**How:**
+- `run_boundary_check()` holds the whole run: check the inputs, load the
+  settings, create the OCR engine, find (or reuse) the scoreboard, `detect()`,
+  and write the outputs if `out_dir` is given. It returns a
+  `BoundaryCheckResult` (`balls`, `run`, `scoreboard_source`, `summary`).
+  `detect_boundaries()` returns just `.balls`.
+- **The CLI's `cmd_run()` now only calls `run_boundary_check(progress=print)`**
+  and turns `BoundaryCheckError` into exit code 1, so the command line and
+  Python can't drift apart. Pass 1 (`_find_or_reuse`) moved here from
+  `__main__.py`.
+- Every problem raises `BoundaryCheckError` with a message that says what to do,
+  instead of printing and exiting.
+- Without `out_dir`, nothing is written: the scoreboard is found on every call
+  and there is no check image. With it, the result is exactly the CLI's.
+- `engine=` lets a caller reuse one OCR engine for many videos (EasyOCR takes
+  seconds to load). `start`/`end` take seconds or `"HH:MM:SS"`.
+- `progress=` takes a function for messages, quiet by default.
+- `config.DEFAULT_CONFIG_PATH` is the project's config file, used by both.
+- `boundary_check/__init__.py` exports `detect_boundaries`, `run_boundary_check`,
+  `BoundaryCheckError` and `BoundaryCheckResult`. Heavy libraries (OpenCV, OCR)
+  are only imported once a run starts, so `import boundary_check` stays light.
+
+## Ball timing (when the ball actually happened)
+
+**Why:** `timestamp_sec` is when the scoreboard first *showed* the new score,
+which can be well after the ball (12 s on the sample's first six, hidden by a
+replay). The commentary module needs to know when the ball happened.
+
+**How:**
+- `Stabilizer` already tracks `last_accept_ts`, the last time the current
+  value was on screen. When a change is accepted, that time goes into the
+  new `Change.before_last_seen`: the last moment the *old* value was shown.
+  It is carried into `ScoreEvent.before_last_seen` and `BallTick.before_last_seen`.
+- `align._add_timing()` gives each `BallRow`:
+  - `window_start_sec`: the previous row's `timestamp_sec` (the start of
+    reading for the first ball). The ball happened after this.
+  - `estimated_ball_sec`: the latest `before_last_seen` of the score and the
+    overs, clamped into the window. Scoreboards update a few seconds after
+    the ball, and broadcasts cut to a replay right after a big shot, so the
+    ball is just before the old score's last sighting.
+- `balls.json`/`balls.csv` have three new fields after `timestamp`:
+  `estimated_ball_sec`, `estimated_ball_time` (`HH:MM:SS`), `window_start_sec`.
+
+**Checked against the real frames of the sample video** (when each shot was
+actually played):
+
+| Ball | Shot | `timestamp_sec` | `estimated_ball_sec` |
+| --- | --- | --- | --- |
+| 19.1 | ~26 s | 38 (12 s late) | 25 (1 s early) |
+| 19.2 | ~42 s | 47 (5 s late) | 46 (4 s late) |
+| 19.3 | ~82 s | 87 (5 s late) | 86 (4 s late) |
+| 19.4 | ~158 s | 164 (6 s late) | 161 (3 s late) |
+
+The shot was inside the window every time. While the scoreboard stays on
+screen it updates about 4–5 s after the shot, so the estimate tends to be a
+few seconds late. No fixed correction is applied: four balls are too few to
+tune one, and it would have made 19.1 worse.
+
+**Tests:** `tests/test_api.py` (returns dicts with `BALL_FIELDS`, writes nothing
+without `out_dir`, writes and reuses with it, `start`/`end` as text or
+seconds, clear errors, scoreboard not found, timing on the synthetic video),
+plus timing checks in `tests/test_pipeline.py`.
+
+---
+
+**Tests: 171 in total**, all passing, and none of them needs EasyOCR.
 
 ---
 

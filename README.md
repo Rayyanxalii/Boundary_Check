@@ -77,7 +77,74 @@ Outputs in the `--out` folder:
 | `readings.csv` (debug) | what the OCR read every second, raw and parsed, and from which layout |
 | `crops/` (debug) | each crop that went through OCR: raw, and as OCR saw it |
 
-## 2. If the scoreboard is not found: calibrate by hand
+## 2. Use it from Python (e.g. from the commentary module)
+
+```python
+from boundary_check import detect_boundaries
+
+balls = detect_boundaries("match.mp4", first_innings=2)
+for ball in balls:
+    if ball["label"] != "NO BOUNDARY":
+        print(ball["over"], ball["label"], ball["estimated_ball_time"])
+```
+
+It returns one dict per ball, with the same fields as `balls.json` (below).
+The command line uses the same code, so both give the same results.
+
+| Option | Meaning |
+| --- | --- |
+| `first_innings` | the innings the video starts in (default 1) |
+| `out_dir` | also write `balls.json`, `balls.csv`, `summary.txt` ... there, and remember the found scoreboard so the next call on the same video skips finding it |
+| `start`, `end` | only read part of the video: seconds (`300`) or `"00:05:00"` |
+| `find_again`, `debug`, `broadcaster`, `config` | as on the command line |
+| `engine` | reuse one OCR engine for many videos (EasyOCR takes seconds to load): `engine = boundary_check.ocr.make_engine(settings)` |
+| `progress` | a function for progress messages, e.g. `progress=print` (default: quiet) |
+
+Problems (missing video, bad option, scoreboard not found, OCR not installed)
+raise `BoundaryCheckError` with a message that says what to do.
+`run_boundary_check(...)` takes the same options and returns everything:
+`.balls`, `.summary`, `.scoreboard_source`, and `.run` (readings, score events, timings).
+
+Run it from the project folder, or add the project folder to the commentary
+module's Python path so `import boundary_check` works.
+
+## 3. What each ball row contains
+
+One row of `balls.json` from the sample video:
+
+```json
+{
+  "ball_id": 3, "innings": 2, "over": "19.3", "is_extra_delivery": false,
+  "timestamp_sec": 87.0, "timestamp": "00:01:27",
+  "estimated_ball_sec": 86.0, "estimated_ball_time": "00:01:26", "window_start_sec": 47.0,
+  "score_before": "149-6", "score_after": "155-6",
+  "runs_delta": 6, "wickets_delta": 0, "label": "SIX",
+  "confidence": 0.689, "flags": [], "notes": ""
+}
+```
+
+- `over` is the scoreboard's overs value *after* the ball, so the 6th ball of
+  over 17 is `17.0`. An extra (wide or no-ball) that does not move the overs
+  gets its own row named after the previous ball with a `+`, e.g. `16.3+`.
+- **Timing** (seconds from the start of the video file, so the commentary
+  module can seek straight to them):
+  - `timestamp_sec`: when the scoreboard first *showed* this ball's result.
+    The ball happened before this.
+  - `window_start_sec`: when the previous ball's result was shown. The ball
+    happened after this.
+  - `estimated_ball_sec`: the best guess in between, the last moment the
+    scoreboard still showed the old score. Scoreboards update a few seconds
+    after the ball, and broadcasts cut to a replay (hiding the scoreboard)
+    right after a big shot, so the ball is just before this moment. On the
+    sample video the shot was 1–4 s from this estimate (3 s on average),
+    against 5–12 s from `timestamp_sec`. To show the shot, look from a few
+    seconds before `estimated_ball_sec`.
+- `flags`: `ambiguous_5` (+5 runs: 5 wides or a four off a no-ball),
+  `wicket` (a wicket fell on the same change), `gap` (the scoreboard was
+  unreadable for over a minute, so balls may be missing), `merged_events`
+  (two score updates landed on one ball; `notes` lists both).
+
+## 4. If the scoreboard is not found: calibrate by hand
 
 For an unusual design that automatic finding gets wrong, draw the boxes once
 per scoreboard design and pass `--broadcaster`:
@@ -99,29 +166,7 @@ with no team name or logo), press ENTER, then do the same for the overs
 must show only the digits. Add `--manual` to type the boxes as `x y w h`
 instead of drawing them.
 
-An example row of `balls.json` (the timestamp and confidence values are illustrative):
-
-```json
-{
-  "ball_id": 3, "innings": 2, "over": "19.3", "is_extra_delivery": false,
-  "timestamp_sec": 72.0, "timestamp": "00:01:12",
-  "score_before": "149-6", "score_after": "155-6",
-  "runs_delta": 6, "wickets_delta": 0, "label": "SIX",
-  "confidence": 0.97, "flags": [], "notes": ""
-}
-```
-
-- `over` is the scoreboard's overs value *after* the ball, so the 6th ball of
-  over 17 is `17.0`. An extra (wide or no-ball) that does not move the overs
-  gets its own row named after the previous ball with a `+`, e.g. `16.3+`.
-- `timestamp_sec` counts from the start of the video file, so the commentary
-  module can seek straight to it. It is accurate to about 1 second.
-- `flags`: `ambiguous_5` (+5 runs: 5 wides or a four off a no-ball),
-  `wicket` (a wicket fell on the same change), `gap` (the scoreboard was
-  unreadable for over a minute, so balls may be missing), `merged_events`
-  (two score updates landed on one ball; `notes` lists both).
-
-## 3. Make ground truth and evaluate
+## 5. Make ground truth and evaluate
 
 1. Open the match's ball-by-ball commentary on ESPNcricinfo or Cricbuzz and
    copy the text of each innings into its own file, e.g.
@@ -185,12 +230,13 @@ Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`,
    every new design can bring a new kind of look-alike text, so check
    `scoreboard_found.png` on each new tournament. With hand calibration
    (`--broadcaster`), only the calibrated layout is read.
-4. **A timestamp is when the scoreboard first showed the new score**, to within
-   about 1 second (1 frame per second). That can be well after the ball was
-   bowled: if a replay hides the scoreboard, the change is only seen when it
-   comes back. On the sample video, ball 19.1 is stamped 38 s, but it was bowled
-   between 21 s and 37 s. The commentary module should look a little before
-   `timestamp_sec`.
+4. **Ball times are estimates from the scoreboard, not from the action.**
+   The module never sees the ball itself, only when the score changes.
+   `estimated_ball_sec` (the last moment the old score was shown) was 1–4 s
+   from the real shot on the sample video, and the true moment is always
+   inside `window_start_sec` to `timestamp_sec`. If the scoreboard is hidden
+   for a long time around a ball, the estimate is less precise (the window
+   still holds). Readings are 1 second apart, so nothing is finer than that.
 5. **Score and overs must update within `ball_match_tolerance_seconds`** of
    each other, or balls can be misaligned. Check this in `readings.csv`.
 6. **The scoreboard must be visible.** Long stretches without it are flagged `gap`.

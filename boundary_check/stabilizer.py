@@ -46,6 +46,11 @@ class Change(Generic[T]):
     innings: int
     confidence: float  # mean OCR confidence of the readings that confirmed it
     flags: tuple[str, ...] = ()
+    # The last time the OLD value was still on screen. The ball that caused
+    # this change happened around then: scoreboards update a few seconds after
+    # the ball, and broadcasts cut to a replay (hiding the scoreboard) right
+    # after a big shot.
+    before_last_seen: float | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +144,8 @@ class Stabilizer(Generic[T]):
             innings=self.innings,
             confidence=mean(self._confidences),
             flags=("gap",) if verdict is Verdict.ACCEPT_GAP else (),
+            # Read before _accept() overwrites it with the new value's time.
+            before_last_seen=self.last_accept_ts,
         )
         self._accept(ts)
         return change
