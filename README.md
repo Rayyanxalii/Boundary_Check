@@ -134,7 +134,7 @@ An example row of `balls.json` (the timestamp and confidence values are illustra
    match the scorecard's 6s and 4s columns, summed over all batters.
 4. Evaluate:
    ```powershell
-   .\.venv\Scripts\python.exe -m boundary_check evaluate --pred outputs/4ball/balls.csv --truth data/truth/4_ball_six.csv --out outputs/4ball/eval.txt
+   .\.venv\Scripts\python.exe -m boundary_check evaluate --pred outputs/4ball_auto/balls.csv --truth data/truth/4_ball_six.csv --out outputs/4ball_auto/eval.txt
    ```
 
 The report gives precision, recall and F1 per label, the **macro F1** (the
@@ -241,7 +241,7 @@ Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`,
   the 2 min 52 s (about 30 min per hour of video). The found box covers score
   and overs together, so each OCR run takes longer than with two tight boxes.
 
-**Hand calibration** (`--broadcaster icc_wt20_2016`), `outputs/4ball/`:
+**Hand calibration** (`--broadcaster icc_wt20_2016`), for comparison:
 - Where the scoreboard was visible (98 seconds), the score parsed in 99.0% and
   the overs in 98.0% of seconds, all values correct.
 - `balls.csv`: SIX on 19.1, 19.2, 19.3 and 19.4. Evaluation: 4 true positives,

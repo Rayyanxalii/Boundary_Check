@@ -27,7 +27,9 @@ Status: ✅ built and checked · ⏳ waiting on input
 | **Automatic scoreboard finding** (no calibration) | `locate.py`, `find.py`, `pipeline.py` (layouts) | ✅ steps 1–2: `run` finds the scoreboard when `--broadcaster` is left out (4/4 sixes on the sample video). ⏳ step 3 needs clips from other tournaments |
 
 Results on the sample video are in `README.md` under "Tested on", and the
-files are in `outputs/4ball/` (`balls.csv`, `eval.txt`, `readings.csv`, `crops/`).
+files are in `outputs/4ball_auto/` (`balls.json`, `balls.csv`, `eval.txt`,
+`summary.txt`, `scoreboard_found.png`, `readings.csv`, `crops/`). Output
+folders are not in git; a run recreates them.
 
 ## Setup
 
@@ -252,8 +254,8 @@ stabiliser ignored it.
 **How:** grayscale → enlarge ×`upscale` (cubic) → light blur → threshold
 (`otsu`, `adaptive` or `none`) → if the result is mostly black (light text
 on a dark bar), invert it → add a 10 px white border. On the sample video this
-gives clean digits even when the web player's controls cover the bar (see
-`outputs/calibration/icc_wt20_2016/preprocessed_check.png`).
+gives clean digits even when the web player's controls cover the bar (run
+with `--debug` to see every preprocessed crop in `crops/`).
 
 ### OCR engines and crop cache (`ocr.py`)
 
@@ -285,7 +287,7 @@ is "few pixels, big change". An average mixes the two up; the share test
 separates them: in grayscale, noise was about 0.1%, and the smallest real
 change 4.6% (overs `19.2` → `19.3`). Result on the sample video: OCR runs
 went from about 155 to 68 per box and the run time from 57 s to 30 s, with
-an identical `balls.csv`. The old run is kept in `outputs/4ball_mean_diff/`.
+an identical `balls.csv`.
 
 ### Reading one frame (`pipeline.py`, `ScoreboardReader`) and readings.csv (`output.py`)
 
@@ -481,7 +483,7 @@ was seen.
 **Tested on real EasyOCR output** (bottom 30% of 40 frames of the sample
 video, about 80 s on CPU): it found layout A in 22 frames and layout B in
 3, `runs_first`, overs in the same box. The crops show the score and overs
-cleanly in both layouts (`outputs/4ball/auto_located_crops.png`).
+cleanly in both layouts.
 
 **Tests:** `tests/test_locate.py`, made-up detections modelled on the real
 output: both layouts, distractors, a separate overs piece, `wickets_first`, a
@@ -566,8 +568,9 @@ self-correction in `tests/test_stabilizer.py`.
   155-6 → 161-6, overs 19 → 19.4. The correct output is SIX on balls 19.1, 19.2,
   19.3 and 19.4. It is a screen recording of a web player (played at about
   1.5×), and the player's controls cover the scorebar at about 21 s and 151–157 s.
-  - Calibrated as broadcaster `icc_wt20_2016`. Check images are in
-    `outputs/calibration/icc_wt20_2016/`, including `crops_over_time.png`.
+  - Found automatically (see `outputs/4ball_auto/scoreboard_found.png`). It
+    is also calibrated by hand as broadcaster `icc_wt20_2016` in the config,
+    kept as an example of the fallback.
   - The scorebar has **two layouts**: A = `ENG v WI 137-6 19` (most of the
     time) and B = `WI 149-6 19.2` (about 23–25 s, 49–51 s and 164–168 s).
     The boxes fit layout A. In layout B the crops read as no score, so those
