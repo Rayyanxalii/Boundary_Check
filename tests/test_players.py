@@ -171,68 +171,61 @@ def test_star_read_with_a_quote_and_a_star():
     assert batters[0] == Batter("Rizwan", "0", True)
 
 
-# ------------------------------------------------------ the striker's score
+# --------------------------------------------------------------------- bowlers
 
-from boundary_check.players import runs_off_bat, score_options, striker_score  # noqa: E402
-
-
-def b(raw, name="X"):
-    return Batter(name, raw.replace(" ", ""), False, raw)
+from boundary_check.players import Bowler, bowlers_in, over_of, who_bowled  # noqa: E402
 
 
-def test_score_options_clear_and_stuck_numbers():
-    assert score_options("14 12") == [(14, 12)]
-    assert score_options("0 (2)") == [(0, 2)]
-    assert score_options('5" (8)') == [(5, 8)]
-    assert score_options("1* (6)") == [(1, 6)]
-    assert score_options("41") == [(4, 1)]                    # 4 off 1
-    assert score_options("1313") == [(1, 313), (13, 13)]      # 131 off 3 is impossible
-    assert score_options("102") == [(10, 2)]                  # "1 off 02" never starts with 0
-    assert score_options("00") == [(0, 0)]
-    assert score_options("1()") == [] and score_options("1*") == []
+def pak_bowler(ts, name_piece, figures=None):
+    """PAK's real layout: the bowler right of ENG, the boxes overlapping by a pixel."""
+    pieces = [p(1008, 687, 44, 24, "ENG"), p(1105, 685, 66, 32, name_piece)]
+    if figures:
+        pieces.append(p(1170, 689, 78, 24, figures))
+    return frame(ts, p(98, 685, 62, 32, "PAK"), p(200, 687, 50, 28, "1-0"),
+                 p(630, 687, 108, 26, "Rizwan 1 (2)"), p(840, 687, 112, 26, 'Babar 0" (0)'), *pieces)
 
 
-def test_striker_score_fits_the_ball():
-    # PSL: Abbas 0 off 0 hits a four, then a six (all stuck digits)
-    assert striker_score(b("00"), b("41"), 4) == (4, 1)
-    assert striker_score(b("41"), b("10 2"), 6) == (10, 2)
-    # WI: Suryakumar 0 (2) hits a six
-    assert striker_score(b("0 (2)"), b("6 (3)"), 6) == (6, 3)
+def test_pak_bowler_name_and_figures_in_two_pieces():
+    assert bowlers_in(pak_bowler(20, "Willey", "0-0 (0.1)")) == [Bowler("Willey", "0-0(0.1)", True)]
+    # the dot lost ("02" for 0.2): still a bowler, just not known to be mid-over
+    assert bowlers_in(pak_bowler(80, "Willey", "0-1 (02)")) == [Bowler("Willey", "0-1(02)", False)]
 
 
-def test_striker_score_when_out():
-    # PSL: Khushdil out; the picture after still shows him (the board was late): 13 off 14
-    assert striker_score(b("13 13"), b("1314"), 0) == (13, 14)
-    # ... or he is gone from it: his score before, plus this ball
-    assert striker_score(b("13 13"), None, 0) == (13, 14)
-    # Stuck digits and gone: 1 off 313 or 13 off 13 cannot be told apart
-    assert striker_score(b("1313"), None, 0) is None
+def test_pak_bowler_in_one_piece():
+    assert bowlers_in(pak_bowler(130, "Willey 0-1 (0.3)")) == [Bowler("Willey", "0-1(0.3)", True)]
 
 
-def test_striker_score_none_when_it_does_not_fit():
-    assert striker_score(b("0 (2)"), b("0 (3)"), 1) is None   # a bye: the batter got no run
-    assert striker_score(b("0 (2)"), b("0 (2)"), 0) is None   # board not updated yet
-    assert striker_score(b("1()"), b("1 (2)"), 0) is None     # balls before not readable
-    assert striker_score(b("0 (2)"), b("6 (3)"), None) is None
+def test_batters_and_scores_are_not_bowlers():
+    # "PAK 1-0" has no overs in brackets, batters have no dash
+    assert bowlers_in(pak_bowler(20, "Willey")) == []
+    assert batters_in(pak_bowler(20, "Willey", "0-0 (0.1)")) == [Batter("Rizwan", "1(2)", False),
+                                                                Batter("Babar", "0(0)", True)]
 
 
-def test_runs_off_bat():
-    assert runs_off_bat({"runs_delta": 4, "is_extra_delivery": False, "label": "FOUR"}) == 4
-    assert runs_off_bat({"runs_delta": 7, "is_extra_delivery": True, "label": "SIX"}) == 6   # no-ball six
-    assert runs_off_bat({"runs_delta": 1, "is_extra_delivery": True, "label": "NO BOUNDARY"}) is None
-    assert runs_off_bat({"runs_delta": None}) is None
+def test_wi_two_bowlers_the_one_whose_figures_changed():
+    before = bowlers_in(wi(80, "0(5)", "0 (2)"))
+    assert [b.name for b in before] == ["JOSEPH", "McCOY"]
+    after = [Bowler("JOSEPH", "0-6(0.3)", True), Bowler("McCOY", "1-0(1)", False)]
+    assert who_bowled(before, after) == ("JOSEPH", "figures changed")
+    assert who_bowled(before, []) == ("JOSEPH", "over in progress")   # 0.2: mid-over; McCOY's (1) is done
 
 
-def test_whole_video_scores():
-    # PSL as it happened: wicket (board late), four, six
-    frames = [psl(30, "KHUsHDIL", "13 13", "AZAM KHAN", "14 12"),
-              psl(37, "KHUSHDIL", "1314", "AZAM KHAN", "14 12"),     # board late after the wicket
-              psl(55, "ABBAS", "41", "AZAM KHAN", "14 12"),
-              psl(85, "ABBAS", "10 2", "AZAM KHAN", "14 12")]
-    frames[2] = psl(52, "ABBAS", "00", "AZAM KHAN", "14 12")
-    frames.insert(3, psl(60, "ABBAS", "41", "AZAM KHAN", "14 12"))
-    del frames[1]                       # pictures before each ball, and one after the last
-    players = ball_players(frames, wickets=[True, False, False], bat_runs=[0, 4, 6])
-    assert [(p.striker, p.runs, p.balls) for p in players] == [
-        ("Khushdil", 13, 14), ("Abbas", 4, 1), ("Abbas", 10, 2)]
-    assert players[1].to_dict()["runs"] == 4
+def test_who_bowled_unsure():
+    two_done = [Bowler("A", "0-0(1)", False), Bowler("B", "0-0(2)", False)]
+    assert who_bowled(two_done, []) == (None, "")
+    assert who_bowled([], []) == (None, "")
+
+
+def test_over_of():
+    assert over_of("19.2") == 19 and over_of("19.6") == 19
+    assert over_of("2.0+") == 1 and over_of("0.3") == 0 and over_of(None) is None
+
+
+def test_same_over_shares_the_bowler():
+    frames = [pak_bowler(36, "Willey", "0-0 (0.1)"), None,
+              pak_bowler(131, "Willey", "0-1 (0.3)"), pak_bowler(167, "Willey", "0-1 (0.4)"), None]
+    players = ball_players(frames, [False] * 4, ["0.2", "0.3", "0.4", "0.5"])
+    assert [(pl.bowler, pl.bowler_how) for pl in players] == [
+        ("Willey", "only bowler shown"), ("Willey", "same over"),
+        ("Willey", "only bowler shown"), ("Willey", "only bowler shown")]
+    assert players[0].to_dict()["bowler"] == "Willey"

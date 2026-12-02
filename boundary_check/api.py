@@ -157,7 +157,7 @@ def run_boundary_check(video: str | Path, *, first_innings: int = 1,
 
 def _read_players(video: Path, balls: list[dict], result: RunResult, engine, settings: Settings,
                   log: Callable[[str], None]) -> list[dict]:
-    """Who faced each ball: OCR one frame between every two balls (see players.py)."""
+    """Who faced and who bowled each ball: OCR one frame between every two balls (see players.py)."""
     from .find import strip_text
     from .locate import FrameText
     from .players import ball_players, batters_in, frame_choices
@@ -175,7 +175,7 @@ def _read_players(video: Path, balls: list[dict], result: RunResult, engine, set
                 picked = frame
                 break
         frames.append(picked)
-    found = ball_players(frames, [b["wickets_delta"] > 0 for b in balls])
+    found = ball_players(frames, [b["wickets_delta"] > 0 for b in balls], [b["over"] for b in balls])
     return [p.to_dict(ball) for p, ball in zip(found, balls)]
 
 

@@ -976,6 +976,21 @@ name check allows only its words.
 news over the names in all 3 tries. In the prototype's run on its 720p copy PAK
 got 4/4, all right.
 
+**The bowler** (`bowlers_in()`, `who_bowled()`, `over_of()`, `_same_over_bowler()`): a
+name with figures matching `_BOWLER_FIGURES` (wickets-runs (overs), overs in
+brackets, the dot may be lost: `0-1 (02)`; wickets <= 10), in the same piece or the
+next piece right (`_right_of()`: touching or overlapping by up to half a text
+height, as on PAK where the boxes overlap by 1 px; also used for the batters).
+Decided from the same frames as the batters: one bowler shown; else exactly one
+whose figures changed; else exactly one with an unfinished over (`x.1`-`x.5`).
+Then balls of the same over (`over_of()`) without a bowler take that over's single
+name. `ball_players()` takes the balls' overs for this. PAK: Willey on all 4 balls
+(0.3 by "same over"). Tests: 7 in `tests/test_players.py`, from the real PAK and WI
+text.
+
+(A striker's-score step, runs and balls checked against the ball, was built and then
+removed for now; a copy is kept outside the project.)
+
 **Tests:** `tests/test_players.py` (16, built from the real text above) and 2 API
 tests (`players.json` has one entry per ball; switched off). The two tests that
 count the find pass's OCR calls switch name reading off.

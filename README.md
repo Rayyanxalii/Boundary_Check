@@ -204,6 +204,12 @@ Spellings are merged and tidied (`KHUsHDIL` -> `Khushdil`).
 Results: PSL 3 of 3 right; PAK 3 of 4 named here (all right) and 4 of 4 in the
 prototype run. `read_player_names: false` switches it off (`players` is then `None`).
 
+**The bowler**, when the scoreboard shows one (`Willey 0-1 (0.2)`: name, then
+wickets-runs (overs) with the overs in brackets), is read from the same frames:
+the only bowler shown; or, with two, the one whose figures changed or who is in the
+middle of an over (`0.2`); balls of an over without a clear frame get that over's
+bowler. In `players.json` as `bowler` and `bowler_how`. PAK: Willey on all 4 balls.
+
 ## 4. If the scoreboard is not found: calibrate by hand
 
 For an unusual design that automatic finding gets wrong, draw the boxes once
@@ -275,7 +281,7 @@ SIXes on 19.1 to 19.4 of the 2nd innings).
 | `find_batch_frames` | 10 | automatic finding: look at the frames 10 at a time (each batch spread over the whole video, the next one filling the gaps) and stop as soon as the scoreboard is found. "Found" is the normal test: the score seen in at least 3 frames, in one place, only going up. 0 = all frames at once (the old way) |
 | `search_bands` | `[[0.7, 1.0]]` | automatic finding: strips searched, as [top, bottom] shares of the frame height (the bottom 30%; add `[0.0, 0.3]` to also try the top) |
 | `situation_frames` | 8 | match situation: frames OCR'd for the chase graphic when the find pass did not run (`--broadcaster`, or an older `scoreboard.json`); 0 = do not read the situation |
-| `read_player_names` | true | batter names: OCR one frame between every two balls to work out who faced each ball (`players.json`); false = off |
+| `read_player_names` | true | player names: OCR one frame between every two balls to work out who faced and who bowled each ball (`players.json`); false = off |
 
 Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`, `overs_box` (or `null`),
 `score_format` (`runs_first` for `145-3`, `wickets_first` for `3/145`) and

@@ -1,4 +1,4 @@
-"""Who faced each ball: the batters' names from the scoreboard.
+"""Who faced and who bowled each ball: the players' names from the scoreboard.
 
 Many scoreboards show the two batters at the crease, each with their score:
 "AZAM KHAN 14 12", "SURYAKUMAR 0 (2)", "Rizwan 1* (6)". This module reads them
@@ -23,6 +23,12 @@ a bowler's figures have a "-" ("JOSEPH 0-0 (0.2)"), labels are on a word list
 ("THIS OVER 00"), a number followed by a label is part of that label ("WEST INDIES
 19 MORE RUNS"), commentators have no numbers, and a picture only counts when it
 shows exactly two batters (there are always two at the crease).
+
+The bowler is read from the same pictures, when the scoreboard shows one: a name
+with figures wickets-runs (overs), "Willey 0-1 (0.2)", "JOSEPH 0-0 (0.2)". Who bowled
+the ball: the only bowler shown; or, when two are shown, the one whose figures
+changed after the ball, or the one in the middle of an over ("0.2"). A bowler bowls
+a whole over, so balls of the same over without a clear reading get the same name.
 
 Like locate.py, this runs no OCR, so it is tested with the real text pieces.
 """
@@ -58,9 +64,6 @@ class Batter:
     name: str              # as read, e.g. "AZAM KHAN"
     numbers: str           # runs and balls as read, spaces removed, e.g. "1412", "0(2)"
     on_strike: bool        # marked with "*"
-    # The numbers exactly as read, e.g. "14 12" or "0 (2)": the space or bracket
-    # tells where the runs end and the balls start (see score_options())
-    raw: str = field(default="", compare=False)
 
 
 @dataclass
@@ -70,14 +73,12 @@ class BallPlayer:
     striker: str | None = None
     how: str = ""                                     # "asterisk", "numbers changed", "left the crease"
     batters: list[str] = field(default_factory=list)  # the two at the crease before the ball
-    # The striker's score after this ball (on a wicket: the final score). None
-    # unless it agrees exactly with the ball's runs (see striker_score())
-    runs: int | None = None
-    balls: int | None = None
+    bowler: str | None = None
+    bowler_how: str = ""      # "only bowler shown", "figures changed", "over in progress", "same over"
 
     def to_dict(self, ball: dict | None = None) -> dict:
         out = {"striker": self.striker, "how": self.how, "batters": list(self.batters),
-               "runs": self.runs, "balls": self.balls}
+               "bowler": self.bowler, "bowler_how": self.bowler_how}
         if ball is not None:
             out = {"ball_id": ball.get("ball_id"), "over": ball.get("over"), **out}
         return out
@@ -144,20 +145,18 @@ def _batter_from_piece(piece: TextPiece, pieces: Sequence[TextPiece]) -> Batter 
     m = re.fullmatch(r"(?P<name>[A-Za-z][A-Za-z.'\- ]*?)\s+(?P<num>\d.*)", text)
     if m and _is_name(m.group("name")) and _is_batter_numbers(m.group("num")):
         num = m.group("num")
-        return Batter(m.group("name").strip(), _squash(num), bool(_STAR.search(num)), num.strip())
+        return Batter(m.group("name").strip(), _squash(num), bool(_STAR.search(num)))
     # Name piece, numbers in the next piece to the right on the same line
     if not _is_name(text.rstrip("*").strip()):
         return None
-    x, y, w, h = piece.box
-    right = [p for p in pieces if p is not piece and _same_line(piece, p)
-             and 0 <= p.box[0] - (x + w) <= GAP_HEIGHTS * h]
+    right = [p for p in pieces if p is not piece and _right_of(piece, p)]
     if not right:
         return None
     nxt = min(right, key=lambda p: p.box[0])
     if not _is_batter_numbers(nxt.text) or _label_after(nxt, pieces):
         return None
     star = "*" in text or bool(_STAR.search(nxt.text))
-    return Batter(text.rstrip("*").strip(), _squash(nxt.text), star, nxt.text.strip())
+    return Batter(text.rstrip("*").strip(), _squash(nxt.text), star)
 
 
 def _label_after(numbers: TextPiece, pieces: Sequence[TextPiece]) -> bool:
@@ -190,6 +189,13 @@ def _is_batter_numbers(text: str) -> bool:
 def _squash(text: str) -> str:
     """Numbers for comparing: no spaces, star marks removed."""
     return re.sub(r"[\s*\"”]", "", text)
+
+
+def _right_of(a: TextPiece, b: TextPiece) -> bool:
+    """b starts just right of a on the same line. The boxes may touch or overlap a
+    little: on PAK, "Willey" ends at x=1171 and "0-0 (0.1)" starts at 1170."""
+    x, _, w, h = a.box
+    return _same_line(a, b) and -0.5 * h <= b.box[0] - (x + w) <= GAP_HEIGHTS * h
 
 
 def _same_line(a: TextPiece, b: TextPiece) -> bool:
@@ -225,115 +231,142 @@ def who_faced(before: list[Batter] | None, after: list[Batter] | None, wicket: b
 
 
 def ball_players(frames: Sequence[FrameText | None], wickets: Sequence[bool],
-                 bat_runs: Sequence[int | None] | None = None) -> list[BallPlayer]:
+                 overs: Sequence[str | None] | None = None) -> list[BallPlayer]:
     """`frames[k]` is the picture just before ball k; `frames[-1]` the one after the last ball.
 
     So there is one more frame than balls; ball k is decided from frames k and k+1.
-    `bat_runs[k]` are the runs the batter scored off ball k (see runs_off_bat());
-    without them no scores are given.
+    `overs[k]` is ball k's over as balls.json gives it ("19.2", "2.0+"): balls of the
+    same over share the bowler.
     """
     seen = [batters_in(f) if f is not None else None for f in frames]
+    bowled = [bowlers_in(f) if f is not None else [] for f in frames]
     out = []
     for k, wicket in enumerate(wickets):
         before, after = seen[k], seen[k + 1] if k + 1 < len(seen) else None
         name, how = who_faced(before, after, wicket)
         player = BallPlayer(k, name, how, [b.name for b in before] if before else [])
-        if name is not None and bat_runs is not None:
-            was = next(b for b in before if b.name == name)
-            now = next((a for a in after or [] if _same(a.name, name)), None)
-            score = striker_score(was, now, bat_runs[k])
-            if score is not None:
-                player.runs, player.balls = score
+        player.bowler, player.bowler_how = who_bowled(bowled[k], bowled[k + 1] if k + 1 < len(bowled) else [])
         out.append(player)
-    _tidy_names(out, [b for batters in seen if batters for b in batters])
+    if overs is not None:
+        _same_over_bowler(out, overs)
+    _tidy_names(out, [b.name for batters in seen if batters for b in batters],
+                [b.name for found in bowled for b in found])
     return out
 
 
-# ------------------------------------------------------ the striker's score
-
-MAX_BALLS = 400            # more than any batter faces in one innings
-
-
-def runs_off_bat(ball: dict) -> int | None:
-    """Runs the batter scored off this ball (balls.json dict), or None if not known.
-
-    A legal ball: all its runs (byes would be wrong here, but then the batter's
-    numbers do not match and no score is given). A boundary off a no-ball: the
-    runs minus the 1 for the no-ball. Any other extra: None (a wide is not faced).
-    """
-    runs = ball.get("runs_delta")
-    if runs is None:
-        return None
-    if ball.get("is_extra_delivery"):
-        return runs - 1 if ball.get("label") in ("SIX", "FOUR") else None
-    return runs
-
-
-def score_options(raw: str) -> list[tuple[int, int]]:
-    """Every (runs, balls) a batter's number text can mean.
-
-    "14 12", "0 (2)", '5" (8)' are clear: one answer. Stuck digits are not:
-    "1313" may be 1 off 313 or 13 off 13 (131 off 3 is impossible: at most 6 a
-    ball), so all possible splits are returned and striker_score() picks the
-    one that fits the ball.
-    """
-    text = re.sub(r"[*\"”]", "", raw).strip()
-    m = (re.fullmatch(r"(\d{1,3})\s*\(\s*(\d{1,3})\s*\)", text)
-         or re.fullmatch(r"(\d{1,3})\s+(\d{1,3})", text))
-    if m:
-        runs, balls = int(m.group(1)), int(m.group(2))
-        return [(runs, balls)] if _possible(runs, balls) else []
-    if not text.isdigit():
-        return []                       # "1()": the balls could not be read
-    options = []
-    for cut in range(1, len(text)):
-        runs, balls = text[:cut], text[cut:]
-        if (len(runs) > 1 and runs[0] == "0") or (len(balls) > 1 and balls[0] == "0"):
-            continue                    # a number never starts with 0
-        if _possible(int(runs), int(balls)):
-            options.append((int(runs), int(balls)))
-    return options
-
-
-def _possible(runs: int, balls: int) -> bool:
-    return balls <= MAX_BALLS and runs <= 6 * balls
-
-
-def striker_score(before: Batter, after: Batter | None, bat_runs: int | None) -> tuple[int, int] | None:
-    """The striker's (runs, balls) after the ball, only when it agrees with the ball.
-
-    Exactly one way of reading the numbers before and after must fit: runs up by
-    `bat_runs`, balls up by 1. A batter who is out and gone from the picture after
-    keeps the score before, plus this ball. Anything unsure gives None, so a wrong
-    score never reaches the commentary.
-    """
-    if bat_runs is None:
-        return None
-    was = score_options(before.raw)
-    if after is not None:
-        fits = {(r, b) for r, b in score_options(after.raw)
-                for r0, b0 in was if r - r0 == bat_runs and b - b0 == 1}
-    else:
-        fits = {(r0 + bat_runs, b0 + 1) for r0, b0 in was}
-    return fits.pop() if len(fits) == 1 else None
-
-
-def _tidy_names(players: list[BallPlayer], every_reading: list[Batter]) -> None:
-    """One spelling per batter, written like a name: the most common reading,
+def _tidy_names(players: list[BallPlayer], batter_readings: list[str], bowler_readings: list[str]) -> None:
+    """One spelling per player, written like a name: the most common reading,
     "AZAM KHAN" -> "Azam Khan", "KHUsHDIL" -> "Khushdil"."""
+    batter = _spellings(batter_readings)
+    bowler = _spellings(bowler_readings)
+    for p in players:
+        if p.striker:
+            p.striker = batter.get(p.striker, _nice(p.striker))
+        p.batters = [batter.get(n, _nice(n)) for n in p.batters]
+        if p.bowler:
+            p.bowler = bowler.get(p.bowler, _nice(p.bowler))
+
+
+def _spellings(readings: list[str]) -> dict[str, str]:
+    """Each reading -> the tidy common spelling of its group of almost-equal readings."""
     groups: list[list[str]] = []
-    for b in every_reading:
-        group = next((g for g in groups if _same(g[0], b.name)), None)
-        (group.append(b.name) if group is not None else groups.append([b.name]))
+    for name in readings:
+        group = next((g for g in groups if _same(g[0], name)), None)
+        (group.append(name) if group is not None else groups.append([name]))
     best = {}
     for g in groups:
         common = Counter(g).most_common(1)[0][0]
         for spelling in g:
             best[spelling] = _nice(common)
-    for p in players:
-        if p.striker:
-            p.striker = best.get(p.striker, _nice(p.striker))
-        p.batters = [best.get(n, _nice(n)) for n in p.batters]
+    return best
+
+
+# --------------------------------------------------------------------- bowlers
+
+# A bowler's figures: wickets-runs (overs). OCR may drop the dot: "0-1 (02)" for 0.2
+_BOWLER_FIGURES = re.compile(r"(\d{1,2})\s*-\s*(\d{1,3})\s*\(\s*(\d{1,2}(?:\.\d)?)\s*\)")
+MAX_BOWLER_WICKETS = 10
+
+
+@dataclass(frozen=True)
+class Bowler:
+    name: str              # as read, e.g. "Willey", "JOSEPH"
+    figures: str           # spaces removed, e.g. "0-1(0.2)"
+    over_in_progress: bool  # the overs show a ball of an unfinished over: "0.2", "3.4"
+
+
+def bowlers_in(frame: FrameText) -> list[Bowler]:
+    """The bowlers shown in one picture (usually 0, 1 or 2)."""
+    pieces = [p for p in frame.pieces if p.text.strip()]
+    found: list[Bowler] = []
+    for piece in pieces:
+        bowler = _bowler_from_piece(piece, pieces)
+        if bowler and not any(_same(bowler.name, b.name) for b in found):
+            found.append(bowler)
+    return found
+
+
+def _bowler_from_piece(piece: TextPiece, pieces: Sequence[TextPiece]) -> Bowler | None:
+    text = piece.text.strip()
+    # Name and figures in one piece: "Willey 0-1 (0.3)", sometimes without the space
+    m = re.fullmatch(r"(?P<name>[A-Za-z][A-Za-z.'\- ]*?)\s*(?P<fig>\d.*)", text)
+    if m and _is_name(m.group("name").strip()):
+        return _bowler(m.group("name").strip(), m.group("fig"))
+    if not _is_name(text):
+        return None
+    # Name piece, figures in the nearest piece to its right on the same line
+    right = [p for p in pieces if p is not piece and _right_of(piece, p)]
+    if not right:
+        return None
+    return _bowler(text, min(right, key=lambda p: p.box[0]).text)
+
+
+def _bowler(name: str, figures: str) -> Bowler | None:
+    m = _BOWLER_FIGURES.fullmatch(figures.strip())
+    if not m or int(m.group(1)) > MAX_BOWLER_WICKETS:
+        return None
+    overs = m.group(3)
+    in_progress = "." in overs and overs.split(".")[1] in "12345"
+    return Bowler(name, re.sub(r"\s", "", figures), in_progress)
+
+
+def who_bowled(before: list[Bowler], after: list[Bowler]) -> tuple[str | None, str]:
+    """The bowler of the ball, and how that was decided."""
+    if len(before) == 1:
+        return before[0].name, "only bowler shown"
+    if not before:
+        return None, ""
+    changed = [b for b in before
+               if any(_same(b.name, a.name) and a.figures != b.figures for a in after)]
+    if len(changed) == 1:
+        return changed[0].name, "figures changed"
+    in_progress = [b for b in before if b.over_in_progress]
+    if len(in_progress) == 1:
+        return in_progress[0].name, "over in progress"
+    return None, ""
+
+
+def over_of(over: str | None) -> int | None:
+    """Which over a ball belongs to: "19.2" -> 19, "2.0+" -> 1 (the 6th ball of over 1), "19.6" -> 19."""
+    m = re.match(r"(\d+)\.(\d)", over or "")
+    if not m:
+        return None
+    whole, ball = int(m.group(1)), int(m.group(2))
+    return whole if ball > 0 else whole - 1
+
+
+def _same_over_bowler(players: list[BallPlayer], overs: Sequence[str | None]) -> None:
+    """One bowler bowls a whole over: fill balls without a bowler from the others of that over
+    (only when the over has exactly one bowler name, so a misread never spreads)."""
+    by_over: dict[int, set[str]] = {}
+    for p, over in zip(players, overs):
+        key = over_of(over)
+        if key is not None and p.bowler:
+            by_over.setdefault(key, set()).add(p.bowler)
+    for p, over in zip(players, overs):
+        names = by_over.get(over_of(over), set())
+        if not p.bowler and len(names) == 1:
+            p.bowler, p.bowler_how = next(iter(names)), "same over"
 
 
 def _nice(name: str) -> str:
