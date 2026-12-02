@@ -63,6 +63,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     print(out.summary)
     written = "balls.json, balls.csv, events.csv, summary.txt"
+    if out.situation is not None:
+        written += ", situation.json"
+    if out.players is not None:
+        written += ", players.json"
     if args.debug:
         written += ", readings.csv and crops/"
     print(f"Wrote {written} to {args.out}")

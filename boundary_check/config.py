@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +68,17 @@ class Settings:
     # project are always at the bottom, so only the bottom 30% is searched;
     # add e.g. [0.0, 0.3] to also try the top if nothing is found there.
     find_frames: int = 40
+    # ...looked at in batches of this many, stopping as soon as the scoreboard is
+    # found (each batch spread over the whole video). 0 = all find_frames at once.
+    find_batch_frames: int = 10
     search_bands: tuple = ((0.7, 1.0),)
+    # Match situation (start score/overs, target, total overs, innings): when the
+    # find pass did not run (scoreboard reused or calibrated), this many extra
+    # frames are OCR'd to read the chase graphic. 0 = do not read the situation.
+    situation_frames: int = 8
+    # Batter names: OCR one frame between every two balls to read who is batting
+    # and who faced each ball (players.json). false = do not read names.
+    read_player_names: bool = True
 
 
 @dataclass(frozen=True)
@@ -115,6 +125,16 @@ def load_config(path: str | Path) -> Config:
         name: _parse_broadcaster(str(name), entry) for name, entry in raw_broadcasters.items()
     }
     return Config(settings=settings, broadcasters=broadcasters)
+
+
+def with_settings(config: Config, overrides: dict) -> Config:
+    """A copy of `config` with some settings changed, checked like the config file.
+
+    Used by callers of the Python API that need a different value for one run
+    (the commentary prototype reads the scoreboard every 2 s instead of every 1 s).
+    """
+    raw = {**asdict(config.settings), **overrides}
+    return Config(settings=_parse_settings(raw), broadcasters=config.broadcasters)
 
 
 def save_broadcaster_boxes(path: str | Path, name: str, resolution: tuple[int, int],
@@ -218,6 +238,11 @@ def _parse_settings(raw: Any) -> Settings:
         raw = {**raw, "search_bands": _parse_bands(raw["search_bands"])}
     s = Settings(**raw)
     _require(_is_int(s.find_frames) and s.find_frames >= 5, "default.find_frames must be a whole number >= 5")
+    _require(_is_int(s.find_batch_frames) and s.find_batch_frames >= 0,
+             "default.find_batch_frames must be a whole number >= 0 (0 = all frames at once)")
+    _require(_is_int(s.situation_frames) and s.situation_frames >= 0,
+             "default.situation_frames must be a whole number >= 0 (0 = off)")
+    _require(isinstance(s.read_player_names, bool), "default.read_player_names must be true or false")
 
     _require(s.ocr_engine in OCR_ENGINES, f"default.ocr_engine must be one of {OCR_ENGINES}")
     _require(s.threshold in THRESHOLD_MODES, f"default.threshold must be one of {THRESHOLD_MODES}")

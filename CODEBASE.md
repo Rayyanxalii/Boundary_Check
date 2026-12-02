@@ -27,6 +27,8 @@ Status: ✅ built and checked · ⏳ waiting on input
 | **Automatic scoreboard finding** (no calibration) | `locate.py`, `find.py`, `pipeline.py` (layouts) | ✅ steps 1–2: `run` finds the scoreboard when `--broadcaster` is left out (4/4 sixes on the sample video). ⏳ step 3 needs clips from other tournaments |
 | **Python API** for the commentary module | `api.py`, `__init__.py` | ✅ `detect_boundaries(video)` returns one dict per ball; the CLI uses the same code |
 | **Ball timing** (when the ball happened) | `stabilizer.py`, `align.py`, `output.py` | ✅ `estimated_ball_sec` + `window_start_sec`; 1–4 s from the real shot on the sample video |
+| **Match situation** (start score/overs, target, total overs, innings) | `situation.py`, `find.py`, `api.py`, `output.py` | ✅ `situation.json` + `BoundaryCheckResult.situation`; all values right on the PSL and WT20 chases, nothing invented on PAK/WI |
+| **Who faced each ball** (batter names) | `players.py`, `api.py`, `output.py` | ✅ `players.json` + `BoundaryCheckResult.players`; PSL 3/3 right, PAK 3/4 and 4/4 named (all right) |
 
 Results on the sample video are in `README.md` under "Tested on", and the
 files are in `outputs/4ball_auto/` (`balls.json`, `balls.csv`, `eval.txt`,
@@ -636,6 +638,115 @@ plus timing checks in `tests/test_pipeline.py`.
 
 ---
 
+## Match situation (`situation.py`)
+
+**Why:** the commentary module needs to know where the match stands when the
+video starts: score, overs already bowled, and in a chase the target and the
+match length. Until now a person typed these in.
+
+**What:** a `MatchSituation` with `start_runs`, `start_wickets`, `start_overs`,
+`start_balls` (balls into the current over), `target`, `total_overs` and
+`innings`, each `None` when it could not be read, plus `notes` saying how each
+value was found. Returned as `BoundaryCheckResult.situation`, written to
+`situation.json`, and listed at the end of `summary.txt`.
+
+**How, start state (`start_state()`):**
+- The first ball row's `score_before`, so corrections are already applied (the
+  sample's `4-6` misread at 0–2 s does not become the start score).
+- Overs from the first row's `over`: the scoreboard shows the overs *after* a
+  legal ball, so `19.1` means 19.0 had been bowled, and `17.0` (6th ball of over
+  17) means 16.5. An extra `16.3+` uses no ball: 16.3.
+- With no ball rows, the first readable score and overs.
+
+**How, chase graphic (`chase_text()`, one frame at a time):**
+- Only frames that contain a chase word (`TO WIN`, `NEED`, `REQUIRE`, `TARGET`,
+  `FROM`, `WIN BY`) are used, because a batter card ("RUNS 45 BALLS 30") has
+  the same labels.
+- The number that belongs to `RUNS` / `BALLS` is in the same piece (`13 RUNS`,
+  `19 MORE RUNS`), in a number-only piece just **left** of it on the same line
+  (WT20: `19` · `MORE RUNS`, within 3 text heights), or just **below** it,
+  overlapping it sideways (PSL: `RUNS` over `9`, within 2.5 text heights).
+  `TARGET 202` is read directly. Pieces such as `14 12` or `1313` are not
+  number-only and never match.
+- These rules come from the real EasyOCR output of all four sample videos (see
+  `tests/test_situation.py`, which copies it).
+
+**How, the whole video (`match_situation()`):**
+- target = the score read in the same second (within 1 s) + runs needed, or a
+  written target. Total overs = (legal balls bowled in that second + balls left)
+  / 6, kept only if it is a whole number from 1 to 50. A `/20` at the end of the
+  overs text (`2.4 /20`) also counts.
+- Every frame gives an answer; the most common one wins, and a tie between
+  different answers gives `None` (the frames disagree). On the PSL clip 15 of
+  17 frames agreed on 129.
+- innings is 2 when a target was found (above the start score). Otherwise it is
+  `None`: a first-innings video and a chase without a chase graphic look the same.
+
+**Where the text comes from, without extra OCR:**
+- The find pass already OCRs the bottom strip of 40 frames. `FindResult.frames`
+  now keeps that text, and `save_found()` stores each frame's `ChaseText` in
+  `scoreboard.json` (`"chase"`), so a later run reuses it (`load_chase()`).
+- Only when there is no find text (calibrated boxes, or a `scoreboard.json`
+  from before this change) does `_read_situation()` OCR `situation_frames`
+  (8) extra frames, picked among the seconds where the score was readable so
+  each pairs with that second's score.
+- `situation_frames: 0` switches the whole feature off (`situation` is `None`).
+
+**Results** (the bottom-strip OCR of the find pass; PAK and WI first 3 minutes):
+
+| Video | Start | Target | Total overs | Innings |
+| --- | --- | --- | --- | --- |
+| PSL 2025 clip (prototype sample) | 120-5 after 19.0 | 129 (15/17 frames) | 20 | 2 |
+| `4_ball_six.mp4` | 137-6 after 19.0 | 156 = 137 + 19 (6/7) | 20 | 2 |
+| `pak_vs_eng.mp4` | 0-0 after 0.1 | not found | not found (OCR lost the `/`) | not found |
+| `wi_vs_ind.mp4` | 0-0 after 0.0 | not found | not found | not found |
+
+All correct; nothing was invented on the two first-innings videos.
+
+**Tests:** `tests/test_situation.py` (18): PSL numbers below labels, WT20 number
+left of `MORE RUNS`, a missing number not replaced by a neighbour, same-piece
+and written targets, a batter card ignored, far/misaligned numbers, start state
+for 19.1 / 17.0 / an extra / no balls, voting, a misread outvoted, a tie, no
+score at that moment, `/20`, nothing shown, and the API (result, `situation.json`,
+`"chase"` saved in `scoreboard.json`, switched off).
+
+---
+
+## Faster scoreboard search: batches of 10 (`find.py`)
+
+**Why:** OCR on a whole strip is slow (about 2.5 s per frame at 720p), so 40 frames took 86–113 s, the biggest part of a prototype run. On the test videos the scoreboard is visible in about half of all frames, so far fewer are needed to find it.
+
+**How:**
+- `batches(times, 10)` splits the 40 sample times into 4 batches. Each batch is spread over the whole video (batch 1 = times 0, 4, 8, …; batch 2 = 1, 5, 9, …, the gaps between batch 1's).
+- `find_scoreboard()` OCRs one batch, then runs `locate()` on **all frames so far** (sorted by time). If the scoreboard is found, it stops; otherwise it OCRs the next batch.
+- "Found" is `locate()`'s normal test, unchanged: the score in at least 3 frames, in one place, only going up. One sighting is never enough, because a bowler's figures ("McCOY 1-0") look like a score too.
+- At most `find_frames` (40) frames, so a video without a scoreboard costs the same as before.
+- Setting `find_batch_frames` (10); 0 = all frames at once.
+
+**Expected:** about 25 s instead of 86–113 s when the first batch finds it.
+
+**What may be lost:** fewer frames means fewer chances to see a **rare second scoreboard style** (PSL showed one in 2 of 40 frames) and **fewer votes for the target** (`situation.py`). Seconds shown only in a missed second style read as "scoreboard hidden".
+
+**Status:** 241 tests pass (6 new in `tests/test_find.py`: batch split, stop after batch 1, next batch when not found, 1–2 sightings not enough, 40-frame limit, batch size 0). **Not yet run on the real videos**; that is planned for the prototype's final test.
+
+---
+
+## Settings for one call: `settings_overrides` (`api.py`, `config.py`)
+
+**Why:** the commentary prototype reads the scoreboard every 2 s to halve the reading time, but this module's own default stays at 1 s (the paper's 1 fps), so the CLI and the evaluation results do not change.
+
+**How:**
+- `run_boundary_check(..., settings_overrides={"sample_every_seconds": 2.0})` changes settings for that call only.
+- `config.with_settings()` puts the changes on top of the loaded settings and checks them with the same `_parse_settings()` as the file, so a misspelt name or a bad value raises a clear error (as `BoundaryCheckError`).
+
+**What 2 s readings change:** every other rule is in seconds, not in readings, so it works the same: 2 identical readings to accept a value (now 2–4 s), 6 s to join step-by-step runs, 10 s to match a score change to its over. One rule did depend on 1 s readings: `situation.py` paired a chase-graphic frame with a score reading at most 1 s away. That limit now grows with the gap between readings (`_reading_near`).
+
+**Risk:** a score shown for less than about 4 s may now be missed (it needs 2 readings). On the test videos every score stayed on screen 5 s or more.
+
+**Tests:** 3 new (2 s readings give the same balls on the synthetic video with half the readings; wrong names/values are rejected; pairing with a 3 s gap). 244 in total. **Not yet run on the real videos.**
+
+---
+
 ## Speed experiments (options kept, switched off)
 
 **Why:** automatic mode reads more slowly than hand-drawn boxes, because the
@@ -798,7 +909,7 @@ misread still corrected silently).
 
 ---
 
-**Tests: 217 in total**, all passing, and none of them needs EasyOCR.
+**Tests: 244 in total**, all passing, and none of them needs EasyOCR.
 
 ---
 
@@ -822,3 +933,50 @@ misread still corrected silently).
     SIX rows on 19.1 to 19.4.
 - `data/videos/`: full match videos (ignored by git).
 - `data/truth/`: ground-truth CSVs (milestone 7).
+
+---
+
+## Who faced each ball (`players.py`)
+
+**Why:** the commentary said "the batter" every time. Many scoreboards show both
+batters with runs and balls, and some mark the one on strike with `*`.
+
+**Real OCR text** (bottom 30% strip): PSL `KHUsHDIL` + `13 13` (separate pieces,
+digits sometimes stuck: `1314`); WI `SHREYAS` + `0(5)` stacked over `SURYAKUMAR` +
+`0 (2)`, bowlers `JOSEPH` + `0-0 (0.2)` beside them; PAK `Rizwan 1* ()` in one piece,
+star sometimes read as `"` (`5" (8)`, `0"*`), and the names are sometimes replaced
+by other text ("Commentators: ...", team news); WT20 shows no names.
+
+**One frame** (`batters_in()`): a name (letters, 3+, no word on `NOT_NAMES`) with
+batter numbers in the same piece or the nearest piece to its right on the same
+line (within 10 text heights). Batter numbers match `_BATTER_NUMBERS` and have no
+`-`, `.` or `/` (so bowler figures and scores are out). A number followed by a
+label word (`19 MORE RUNS`) is dropped (`_label_after()`). The frame counts only
+with exactly two batters.
+
+**Which frames** (`frame_choices()`): for ball k, the readable seconds after ball
+k-1's `timestamp_sec` and at most `estimated_ball_sec - 1`; latest first, up to
+`TRIES` (3), `TRY_SPACING_SEC` (4) apart; plus one slot within 12 s after the last
+ball. Frame k is "before" ball k and "after" ball k-1. `api._read_players()` OCRs
+the moments in order and keeps the first frame with two batters.
+
+**Which batter** (`who_faced()`): exactly one starred -> it; wicket and exactly one
+gone -> it; exactly one whose number text changed -> it; one gone and none changed
+(wicket not on the scoreboard yet) -> it; else `None`.
+
+**Names** (`_tidy_names()`): spellings at least 80% alike (`SequenceMatcher`) are
+one batter; the most common spelling, title-cased when mostly capitals.
+
+**Prototype:** `scoreboard_reader.py` copies `striker` to `ScoreTransition.batter`
+-> `Event.batter`; the prompt gets `Batter: <name>` and may use only that name; the
+name check allows only its words.
+
+**Real runs** (2 s readings): PSL 3/3 right (Khushdil "left the crease", Abbas
+"numbers changed" twice). PAK 3/4 named, all right (by "asterisk"); 0.3 had team
+news over the names in all 3 tries. In the prototype's run on its 720p copy PAK
+got 4/4, all right.
+
+**Tests:** `tests/test_players.py` (16, built from the real text above) and 2 API
+tests (`players.json` has one entry per ball; switched off). The two tests that
+count the find pass's OCR calls switch name reading off.
+

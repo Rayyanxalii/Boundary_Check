@@ -14,7 +14,11 @@ from pathlib import Path
 from .align import BallRow
 from .classify import FOUR, SIX
 from .pipeline import Reading, RunResult
+from .situation import MatchSituation, summary_lines
 from .timeutil import format_timestamp
+
+SITUATION_FILE = "situation.json"
+PLAYERS_FILE = "players.json"
 
 # Field order of balls.json / balls.csv, as in the spec. The commentary module reads these.
 BALL_FIELDS = [
@@ -106,7 +110,9 @@ def write_readings_csv(readings: list[Reading], path: Path) -> None:
             ])
 
 
-def summary_text(result: RunResult, scoreboard_source: str, every_seconds: float) -> str:
+def summary_text(result: RunResult, scoreboard_source: str, every_seconds: float,
+                 situation: MatchSituation | None = None,
+                 players: list[dict] | None = None) -> str:
     readings = result.readings
     n = len(readings)
     video_seconds = n * every_seconds
@@ -148,18 +154,32 @@ def summary_text(result: RunResult, scoreboard_source: str, every_seconds: float
     for kind, c in result.corrections:
         lines.append(f"Corrected a misread {kind}: {c.before} was replaced by {c.after} at "
                      f"{format_timestamp(c.ts)} (no event; any boundary in between is missed)")
+    if situation is not None:
+        lines += ["", *summary_lines(situation)]
+    if players is not None:
+        named = [p["striker"] for p in players if p["striker"]]
+        lines += ["", f"Batter named for {len(named)} of {len(players)} balls"
+                  + (f": {', '.join(sorted(set(named)))}" if named
+                     else " (no batter names found on the scoreboard)")]
     return "\n".join(lines) + "\n"
 
 
 def write_run_outputs(result: RunResult, out_dir: Path, scoreboard_source: str,
-                      every_seconds: float, debug: bool) -> str:
+                      every_seconds: float, debug: bool,
+                      situation: MatchSituation | None = None,
+                      players: list[dict] | None = None) -> str:
     """Write every output file. Returns the summary text."""
     out_dir.mkdir(parents=True, exist_ok=True)
     write_balls(result.balls, out_dir)
     write_events_csv(result, out_dir / "events.csv")
+    if situation is not None:
+        (out_dir / SITUATION_FILE).write_text(json.dumps(situation.to_dict(), indent=2),
+                                              encoding="utf-8")
+    if players is not None:
+        (out_dir / PLAYERS_FILE).write_text(json.dumps(players, indent=2), encoding="utf-8")
     if debug:
         write_readings_csv(result.readings, out_dir / "readings.csv")
-    summary = summary_text(result, scoreboard_source, every_seconds)
+    summary = summary_text(result, scoreboard_source, every_seconds, situation, players)
     (out_dir / "summary.txt").write_text(summary, encoding="utf-8")
     return summary
 

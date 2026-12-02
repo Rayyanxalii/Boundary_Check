@@ -15,8 +15,11 @@ default:
   crop_pixel_change: 40            # ...changed brightness by more than this (0-255)
   ocr_refresh_seconds: 10          # ...or if OCR has not run for this long (0 = never force)
   ball_match_tolerance_seconds: 10 # max gap between score change and over tick
-  find_frames: 40                  # automatic finding: frames sampled across the video
+  find_frames: 40                  # automatic finding: at most this many frames sampled across the video...
+  find_batch_frames: 10            # ...looked at 10 at a time, stopping once the scoreboard is found (0 = all at once)
   search_bands: [[0.7, 1.0]]       # strips searched, as [top, bottom] share of height: the bottom 30%
+  situation_frames: 8              # match situation: extra frames OCR'd when the find pass is skipped (0 = off)
+  read_player_names: true          # batter names: one extra frame OCR'd per ball (players.json)
 
 broadcasters:
   example_broadcaster:             # rename to e.g. psl_2025, ptv_sports, sky

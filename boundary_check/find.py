@@ -1,9 +1,16 @@
 """Pass 1 of find-then-follow: find the scoreboard in a video, once.
 
-Takes `find_frames` frames spread across the whole video, OCRs a horizontal
-strip of each (the bottom 30% first, then the top if nothing was found),
-and lets `locate()` decide where the score is. The result is saved next to
-the run's outputs, so running the same video again skips this pass.
+Looks at frames spread across the whole video, OCRs a horizontal strip of each
+(the bottom 30%; other strips only if nothing was found), and lets `locate()`
+decide where the score is. The result is saved next to the run's outputs, so
+running the same video again skips this pass.
+
+The frames are looked at in batches (`find_batch_frames`, 10): each batch is
+spread over the whole video, the next batch fills the gaps between the earlier
+ones, and the search stops at the first batch after which `locate()` finds the
+scoreboard. At most `find_frames` (40) frames are used, as before. OCR on a
+whole strip is slow (~2.5 s per frame at 720p), and on the test videos the
+scoreboard was found in the first 10 frames, so this is about 4x faster.
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ import numpy as np
 from .config import Settings
 from .locate import FrameText, Layout, LocateResult, TextPiece, locate
 from .ocr import TextDetector
+from .situation import ChaseText, chase_text
 from .video import probe, read_frame_at
 
 SCOREBOARD_FILE = "scoreboard.json"
@@ -32,6 +40,9 @@ class FindResult:
     located: LocateResult
     band: tuple[float, float] | None      # the strip where it was found
     frame_size: tuple[int, int]
+    # The OCR'd text of every sampled frame in that strip. situation.py reads the
+    # chase graphic from it, so the match situation costs no extra OCR.
+    frames: tuple[FrameText, ...] = ()
 
 
 def sample_times(duration: float, n: int, start: float | None = None,
@@ -59,6 +70,19 @@ def strip_text(frame: np.ndarray, band: tuple[float, float], detector: TextDetec
     return tuple(pieces)
 
 
+def batches(times: list[float], batch_size: int) -> list[list[float]]:
+    """Split the sample times into batches that are each spread over the whole video.
+
+    With 40 times and batches of 10: batch 1 takes times 0, 4, 8, ...; batch 2
+    takes 1, 5, 9, ..., the gaps between batch 1's; and so on. All batches
+    together are exactly `times`. batch_size 0 (or >= len) = one batch.
+    """
+    if batch_size <= 0 or batch_size >= len(times):
+        return [list(times)]
+    n_batches = -(-len(times) // batch_size)          # rounded up
+    return [times[k::n_batches] for k in range(n_batches)]
+
+
 def find_scoreboard(video: Path, detector: TextDetector, settings: Settings,
                     start_sec: float | None = None, end_sec: float | None = None,
                     progress=print) -> FindResult:
@@ -68,23 +92,31 @@ def find_scoreboard(video: Path, detector: TextDetector, settings: Settings,
     result = LocateResult(message="No search strips are configured (search_bands).")
 
     for band in settings.search_bands:
-        progress(f"Finding the scoreboard: OCR on {len(times)} frames, "
-                 f"strip {band[0]:.0%}-{band[1]:.0%} of the height ...")
-        frames = []
-        for i, ts in enumerate(times, start=1):
-            frames.append(FrameText(ts, strip_text(read_frame_at(video, ts), band, detector)))
-            if i % 10 == 0:
-                progress(f"  {i}/{len(times)} frames")
-        result = locate(frames, size)
-        if result.found:
-            return FindResult(result, band, size)
+        frames: list[FrameText] = []
+        for n, batch in enumerate(batches(times, settings.find_batch_frames), start=1):
+            progress(f"Finding the scoreboard: OCR on {len(batch)} more frames (batch {n}, "
+                     f"strip {band[0]:.0%}-{band[1]:.0%} of the height) ...")
+            frames += [FrameText(ts, strip_text(read_frame_at(video, ts), band, detector))
+                       for ts in batch]
+            frames.sort(key=lambda f: f.ts)           # locate() reads them in time order
+            # "Found" is locate()'s normal test on all frames so far: the score seen in
+            # at least 3 of them, in one place, only going up. One sighting is never
+            # enough: a bowler's figures ("McCOY 1-0") look like a score too.
+            result = locate(frames, size)
+            if result.found:
+                progress(f"  found after {len(frames)} of up to {len(times)} frames")
+                return FindResult(result, band, size, tuple(frames))
     return FindResult(result, None, size)
 
 
 # --------------------------------------------------------- saving and reusing
 
 def save_found(found: FindResult, video: Path, out_dir: Path) -> Path:
-    """Save the layouts, with a fingerprint of the video, for the next run."""
+    """Save the layouts, with a fingerprint of the video, for the next run.
+
+    The chase graphic read from each frame (situation.py) is saved too, so a
+    later run can work out the match situation without OCR'ing any frame.
+    """
     stat = video.stat()
     data = {
         "video": str(video.resolve()),
@@ -93,6 +125,7 @@ def save_found(found: FindResult, video: Path, out_dir: Path) -> Path:
         "frame_size": list(found.frame_size),
         "band": list(found.band) if found.band else None,
         "layouts": [asdict(layout) for layout in found.located.layouts],
+        "chase": [asdict(chase_text(frame)) for frame in found.frames],
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / SCOREBOARD_FILE
@@ -106,6 +139,28 @@ def load_found(video: Path, out_dir: Path) -> list[Layout] | None:
     The video's path, size and modification time must all match, so a
     different or edited video is always searched again.
     """
+    data = _load_saved(video, out_dir)
+    if data is None:
+        return None
+    try:
+        return [_layout_from_dict(d) for d in data["layouts"]] or None
+    except (ValueError, KeyError, TypeError):
+        return None   # unreadable or from an older version: just search again
+
+
+def load_chase(video: Path, out_dir: Path) -> list[ChaseText] | None:
+    """The chase-graphic readings saved with the layouts, or None (also for a
+    scoreboard.json from before they were saved: then a few frames are OCR'd)."""
+    data = _load_saved(video, out_dir)
+    if data is None:
+        return None
+    try:
+        return [ChaseText(**d) for d in data["chase"]]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _load_saved(video: Path, out_dir: Path) -> dict | None:
     path = out_dir / SCOREBOARD_FILE
     if not path.is_file():
         return None
@@ -115,9 +170,9 @@ def load_found(video: Path, out_dir: Path) -> list[Layout] | None:
         if (data["video"] != str(video.resolve()) or data["size_bytes"] != stat.st_size
                 or data["modified"] != stat.st_mtime):
             return None
-        return [_layout_from_dict(d) for d in data["layouts"]] or None
+        return data
     except (OSError, ValueError, KeyError, TypeError):
-        return None   # unreadable or from an older version: just search again
+        return None
 
 
 def _layout_from_dict(d: dict) -> Layout:

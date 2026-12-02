@@ -16,7 +16,7 @@ import pytest
 import boundary_check.ocr as ocr_module
 from boundary_check.__main__ import main
 from boundary_check.config import Settings
-from boundary_check.find import (CHECK_IMAGE, SCOREBOARD_FILE, find_scoreboard, load_found,
+from boundary_check.find import (CHECK_IMAGE, SCOREBOARD_FILE, batches, find_scoreboard, load_found,
                                  sample_times, save_found, strip_text, write_check_image)
 from boundary_check.locate import Layout
 
@@ -152,6 +152,84 @@ def test_default_searches_only_the_bottom_strip(video):
     assert not found.located.found
 
 
+# ------------------------------------------------- batches (find_batch_frames)
+
+class Counting:
+    """Finds a score that goes up with every call, after `blind_calls` calls that find nothing."""
+    def __init__(self, blind_calls=0):
+        self.detect_calls = 0
+        self.blind_calls = blind_calls
+
+    def detect(self, strip):
+        self.detect_calls += 1
+        if self.detect_calls <= self.blind_calls:
+            return []
+        n = self.detect_calls
+        return [((40, 2, 160, 10), f"{100 + n}-2 {n // 6}.{n % 6}", 0.9)]
+
+
+def test_batches_are_spread_and_cover_every_time():
+    times = sample_times(100, 40)
+    parts = batches(times, 10)
+    assert len(parts) == 4 and all(len(p) == 10 for p in parts)
+    assert sorted(t for p in parts for t in p) == times              # nothing left out, nothing twice
+    for p in parts:                                                  # each batch spans the whole video
+        assert p[0] < 10 and p[-1] > 90
+    assert parts[0][0] < parts[1][0] < parts[0][1]                   # batch 2 fills batch 1's gaps
+    assert batches(times, 0) == [times] and batches(times, 40) == [times]
+
+
+def test_stops_after_the_first_batch_when_found(video):
+    engine = Counting()
+    found = find_scoreboard(video, engine, Settings(threshold="none", find_frames=40),
+                            progress=lambda *_: None)
+    assert found.located.found
+    assert engine.detect_calls == 10                 # 1 batch of 10, not all 40
+    assert len(found.frames) == 10
+
+
+def test_looks_at_the_next_batch_when_not_found_yet(video):
+    engine = Counting(blind_calls=10)                # the whole first batch sees nothing
+    found = find_scoreboard(video, engine, Settings(threshold="none", find_frames=40),
+                            progress=lambda *_: None)
+    assert found.located.found
+    assert engine.detect_calls == 20                 # batch 2 found it
+    assert [f.ts for f in found.frames] == sorted(f.ts for f in found.frames)
+
+
+def test_one_or_two_sightings_are_not_enough(video):
+    class TwiceOnly:
+        """The score is readable in only 2 of all 40 frames: never the 3 sightings needed."""
+        def __init__(self):
+            self.detect_calls = 0
+
+        def detect(self, strip):
+            self.detect_calls += 1
+            if self.detect_calls in (1, 11):         # first frame of batches 1 and 2
+                return [((40, 2, 160, 10), f"{100 + self.detect_calls}-2 19.{self.detect_calls % 6}", 0.9)]
+            return []
+    engine = TwiceOnly()
+    found = find_scoreboard(video, engine, Settings(threshold="none", find_frames=40),
+                            progress=lambda *_: None)
+    assert not found.located.found                   # one picture could be a bowler's figures
+    assert engine.detect_calls == 40                 # so it kept looking, up to the limit
+
+
+def test_never_more_than_find_frames(video):
+    engine = Counting(blind_calls=1000)
+    found = find_scoreboard(video, engine, Settings(threshold="none", find_frames=40),
+                            progress=lambda *_: None)
+    assert not found.located.found
+    assert engine.detect_calls == 40                 # same limit as before the batches
+
+
+def test_batch_size_zero_looks_at_all_frames_at_once(video):
+    engine = Counting()
+    find_scoreboard(video, engine, Settings(threshold="none", find_frames=40, find_batch_frames=0),
+                    progress=lambda *_: None)
+    assert engine.detect_calls == 40
+
+
 def test_nothing_found(video):
     class Blind:
         def detect(self, strip):
@@ -195,8 +273,9 @@ def test_run_finds_the_scoreboard_then_reuses_it(video, tmp_path, monkeypatch, c
     engine = FakeEngine()
     monkeypatch.setattr(ocr_module, "make_engine", lambda settings: engine)
     config = tmp_path / "config.yaml"
-    config.write_text("default:\n  threshold: none\n  find_frames: 10\nbroadcasters: {}\n",
-                      encoding="utf-8")
+    # read_player_names off: only count the scoreboard search's OCR
+    config.write_text("default:\n  threshold: none\n  find_frames: 10\n"
+                      "  read_player_names: false\nbroadcasters: {}\n", encoding="utf-8")
     out = tmp_path / "out"
     args = ["run", "--video", str(video), "--out", str(out), "--config", str(config),
             "--first-innings", "2"]

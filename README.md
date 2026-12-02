@@ -72,7 +72,9 @@ Outputs in the `--out` folder:
 | --- | --- |
 | `balls.json`, `balls.csv` | one row per delivery: the input for the commentary module |
 | `events.csv` | one row per accepted score change |
-| `summary.txt` | SIX and FOUR counts per innings, parse rate, OCR runs, run time, corrections |
+| `summary.txt` | SIX and FOUR counts per innings, parse rate, OCR runs, run time, corrections, match situation |
+| `situation.json` | the match situation at the start of the video (see 3b.) |
+| `players.json` | who faced each ball: the batter's name from the scoreboard (see 3c.) |
 | `scoreboard_found.png`, `scoreboard.json` | where the scoreboard was found (automatic mode) |
 | `readings.csv` (debug) | what the OCR read every second, raw and parsed, and from which layout |
 | `crops/` (debug) | each crop that went through OCR: raw, and as OCR saw it |
@@ -99,11 +101,14 @@ The command line uses the same code, so both give the same results.
 | `find_again`, `debug`, `broadcaster`, `config` | as on the command line |
 | `engine` | reuse one OCR engine for many videos (EasyOCR takes seconds to load): `engine = boundary_check.ocr.make_engine(settings)` |
 | `progress` | a function for progress messages, e.g. `progress=print` (default: quiet) |
+| `settings_overrides` | change some settings for this call only, e.g. `{"sample_every_seconds": 2.0}` to read every 2 s. Checked like the config file (a wrong name or value raises `BoundaryCheckError`). Only in `run_boundary_check()` |
 
 Problems (missing video, bad option, scoreboard not found, OCR not installed)
 raise `BoundaryCheckError` with a message that says what to do.
 `run_boundary_check(...)` takes the same options and returns everything:
-`.balls`, `.summary`, `.scoreboard_source`, and `.run` (readings, score events, timings).
+`.balls`, `.summary`, `.scoreboard_source`, `.run` (readings, score events, timings)
+`.situation` (the match situation at the start of the video, see 3b.)
+and `.players` (who faced each ball, in the same order as `.balls`, see 3c.).
 
 Run it from the project folder, or add the project folder to the commentary
 module's Python path so `import boundary_check` works.
@@ -146,6 +151,58 @@ One row of `balls.json` from the sample video:
   (this end-of-over ball's overs value was never read: the overs went from
   `x.5` straight to `(x+1).1`, so the ball `(x+1).0` certainly happened and was
   added; its score change, if any, is still the one that was read).
+
+## 3b. The match situation (`situation.json`)
+
+Where the match stood when the video started, so the commentary module does
+not need it typed in. From the PSL sample clip:
+
+```json
+{
+  "start_runs": 120, "start_wickets": 5, "start_overs": 19, "start_balls": 0,
+  "target": 129, "total_overs": 20, "innings": 2,
+  "notes": {"target": "129, from the chase graphic (15 of 17 frames agree)", "...": "..."}
+}
+```
+
+- **Start score and overs**: just before the first ball in the video, from
+  the first ball row (`19.1` → 19 overs, 0 balls bowled; `17.0` → 16.5).
+- **Target**: score + runs needed, read from the chase graphic beside the
+  scoreboard ("TO WIN · RUNS 9 · BALLS 6", "NEED 19 MORE RUNS FROM 6 BALLS"),
+  or a written "TARGET 202". Only frames with a chase word (`TO WIN`, `NEED`,
+  `TARGET`, ...) count, so a batter card's "RUNS" is never taken.
+- **Total overs**: balls bowled + balls left, or a `/20` after the overs.
+- **Innings**: 2 when a target was found; otherwise not known.
+- Each sampled frame gives its own answer and the most common one wins, so one
+  misread does not count. A value that could not be read is `null`, and
+  `notes` says how each value was found.
+- No extra OCR in automatic mode: the text comes from the find pass and is
+  saved in `scoreboard.json`. With `--broadcaster`, `situation_frames` (8)
+  frames are OCR'd for it. `situation_frames: 0` switches it off.
+
+## 3c. Who faced each ball (`players.json`)
+
+Many scoreboards show the two batters with their runs and balls
+(`AZAM KHAN 14 12`, `SURYAKUMAR 0 (2)`, `Rizwan 1* (6)`). One frame is OCR'd
+between every two balls (the latest second when the score was readable; up to
+3 tries, 4 s apart, when another graphic covers the names), and for each ball:
+
+1. **star**: the batter marked `*` (or `"`, a common misread) before the ball faced it;
+2. **left the crease**: on a wicket ball, the batter gone from the next frame was out;
+3. **numbers changed**: otherwise, the one batter whose numbers changed by the next frame;
+4. none of these clear: `striker` is `null` (a wide changes nobody's numbers).
+
+A frame only counts when it shows exactly two batters. Bowler figures (`0-0 (0.2)`,
+a dash), labels (`THIS OVER 00`) and chase text (`19 MORE RUNS`) are not batters.
+Spellings are merged and tidied (`KHUsHDIL` -> `Khushdil`).
+
+```json
+[{"ball_id": 1, "over": "19.1", "striker": "Khushdil", "how": "left the crease",
+  "batters": ["Khushdil", "Azam Khan"]}]
+```
+
+Results: PSL 3 of 3 right; PAK 3 of 4 named here (all right) and 4 of 4 in the
+prototype run. `read_player_names: false` switches it off (`players` is then `None`).
 
 ## 4. If the scoreboard is not found: calibrate by hand
 
@@ -214,8 +271,11 @@ SIXes on 19.1 to 19.4 of the 2nd innings).
 | `crop_pixel_change` | 40 | ...changed brightness by more than this (0–255); otherwise the last text is reused |
 | `ocr_refresh_seconds` | 10 | safety net: OCR runs at least this often anyway (0 = never force) |
 | `ball_match_tolerance_seconds` | 10 | max time between a score change and its overs change |
-| `find_frames` | 40 | automatic finding: frames sampled across the video |
+| `find_frames` | 40 | automatic finding: at most this many frames sampled across the video |
+| `find_batch_frames` | 10 | automatic finding: look at the frames 10 at a time (each batch spread over the whole video, the next one filling the gaps) and stop as soon as the scoreboard is found. "Found" is the normal test: the score seen in at least 3 frames, in one place, only going up. 0 = all frames at once (the old way) |
 | `search_bands` | `[[0.7, 1.0]]` | automatic finding: strips searched, as [top, bottom] shares of the frame height (the bottom 30%; add `[0.0, 0.3]` to also try the top) |
+| `situation_frames` | 8 | match situation: frames OCR'd for the chase graphic when the find pass did not run (`--broadcaster`, or an older `scoreboard.json`); 0 = do not read the situation |
+| `read_player_names` | true | batter names: OCR one frame between every two balls to work out who faced each ball (`players.json`); false = off |
 
 Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`, `overs_box` (or `null`),
 `score_format` (`runs_first` for `145-3`, `wickets_first` for `3/145`) and
@@ -274,6 +334,13 @@ Per broadcaster (only for `--broadcaster`): `reference_resolution`, `score_box`,
     add up to exactly 4 or 6 is labelled as a boundary. Supporting highlights
     would need a separate mode (treat a cut as a fresh start, and count a
     boundary only when the score and the overs move by one ball together).
+12. **The match situation needs a chase graphic for target, total overs and
+    innings.** Tested on two designs (PSL: numbers under `RUNS`/`BALLS`; WT20:
+    "NEED 19 MORE RUNS FROM 6 BALLS"). Without one, these are `null`, and a
+    first-innings video and a chase look the same (`innings` is `null`, not 1).
+    A `/20` after the overs is often read without its slash (PAK), so the
+    match length is then not found. The start score and overs only need the
+    normal scoreboard.
 
 ## Tested on
 

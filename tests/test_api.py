@@ -4,6 +4,8 @@ Uses the synthetic scorebar video and fake OCR engine from test_find.py
 (the four sixes of the sample video, hidden by "replays" in between).
 """
 
+import json
+
 import pytest
 
 from boundary_check import BoundaryCheckError, detect_boundaries, run_boundary_check
@@ -43,7 +45,9 @@ def test_ball_timing(video, config):
 def test_out_dir_writes_files_and_reuses_the_scoreboard(video, config, tmp_path):
     out = tmp_path / "run"
     engine = FakeEngine()
-    first = run_boundary_check(video, first_innings=2, config=config, engine=engine, out_dir=out)
+    names_off = {"read_player_names": False}       # only count the scoreboard search's OCR
+    first = run_boundary_check(video, first_innings=2, config=config, engine=engine, out_dir=out,
+                               settings_overrides=names_off)
     assert (out / "balls.json").is_file() and (out / SCOREBOARD_FILE).is_file()
     assert "Innings 2: SIX 4" in first.summary
     assert first.run.ocr_runs > 0
@@ -51,7 +55,7 @@ def test_out_dir_writes_files_and_reuses_the_scoreboard(video, config, tmp_path)
     calls = engine.detect_calls
     messages = []
     run_boundary_check(video, first_innings=2, config=config, engine=engine, out_dir=out,
-                       progress=messages.append)
+                       progress=messages.append, settings_overrides=names_off)
     assert engine.detect_calls == calls                      # not searched again
     assert any("found by an earlier run" in m for m in messages)
 
@@ -84,3 +88,41 @@ def test_scoreboard_not_found_raises(video, config):
             return []
     with pytest.raises(BoundaryCheckError, match="Calibrate it by hand"):
         detect_boundaries(video, config=config, engine=Blind())
+
+
+# ---------------------------------------------------------- settings_overrides
+
+def test_settings_overrides_read_every_2_seconds(video, config):
+    every_1 = run_boundary_check(video, first_innings=2, config=config, engine=FakeEngine())
+    every_2 = run_boundary_check(video, first_innings=2, config=config, engine=FakeEngine(),
+                                 settings_overrides={"sample_every_seconds": 2.0})
+    # Half the readings, same balls: every scoreboard value stays on screen 5 s or more
+    assert len(every_2.run.readings) == len(every_1.run.readings) // 2
+    assert [(b["over"], b["label"]) for b in every_2.balls] == [(b["over"], b["label"]) for b in every_1.balls]
+
+
+def test_settings_overrides_are_checked(video, config):
+    with pytest.raises(BoundaryCheckError, match="Config error"):
+        run_boundary_check(video, config=config, engine=FakeEngine(),
+                           settings_overrides={"sample_every_secs": 2.0})       # misspelt
+    with pytest.raises(BoundaryCheckError, match="Config error"):
+        run_boundary_check(video, config=config, engine=FakeEngine(),
+                           settings_overrides={"sample_every_seconds": 0})       # must be > 0
+
+
+def test_players_json_has_one_entry_per_ball(video, config, tmp_path):
+    out = tmp_path / "run"
+    result = run_boundary_check(video, first_innings=2, config=config, engine=FakeEngine(),
+                                out_dir=out)
+    assert result.players is not None and len(result.players) == len(result.balls)
+    saved = json.loads((out / "players.json").read_text(encoding="utf-8"))
+    assert [p["ball_id"] for p in saved] == [b["ball_id"] for b in result.balls]
+    # The test video shows no batter names, so no ball gets one
+    assert all(p["striker"] is None for p in saved)
+    assert "Batter named for 0 of" in result.summary
+
+
+def test_player_names_can_be_turned_off(video, config):
+    result = run_boundary_check(video, first_innings=2, config=config, engine=FakeEngine(),
+                                settings_overrides={"read_player_names": False})
+    assert result.players is None
